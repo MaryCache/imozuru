@@ -2,12 +2,12 @@
 """説明の節（#guide）に載せる画面の図（assets/guide-*.webp）を描き出す。開発用の道具。
 
 画面の作りを変えたときだけ回す。ページを作るたびには要らない（dashboard.py は出来上がった絵を埋め込むだけ）。
-文字だけの説明では、ホーム・一覧・紙面がどこにあるかを思い浮かべにくい（2026-10-22 かしぇ「画像でわかるようにもするのいいかも」）。
+文字だけの説明では、ホーム・一覧・紙面がどこにあるかを思い浮かべにくい（2026-10-22 ユーザーの指摘「画像でわかるようにもするのいいかも」）。
 本物の調査を写すと、人に見せたくない題が絵に残るので、架空の調査を並べたモックを撮る。
 撮る前に、指したい部品の上に番号の印を重ねる。番号の意味は絵の下の文字に書く（絵の中に文を描くと、読み上げられず直しにくい）。
 
 使い方:
-    make_guide_shots.py    … 絵を全部描き直す（README の assets/screenshots/dashboard.webp も）。playwright の webkit と Pillow が要る（~/.venvs/tools/bin/python で回す）
+    tools/make_guide_shots.py    … 絵を全部描き直す（README の assets/screenshots/dashboard.webp も）。playwright の webkit と Pillow が入った Python で回す
 """
 
 import io
@@ -16,7 +16,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# dashboard・palette・skin はスキルの scripts/ にある。tools/ から回しても読めるように、そこを探す先へ足す
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "skills" / "imozuru" / "scripts"))
 import dashboard  # noqa: E402
 import palette  # noqa: E402
 import skin  # noqa: E402
@@ -79,7 +80,7 @@ def build_mock(root: Path) -> list[dict]:
         (d / "fetch-log.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in logs), encoding="utf-8")
         for name in ("digest.html", "report.html"):
             (d / name).write_text(mock_doc(title, question), encoding="utf-8")
-        rows.append(f"| {date} | {slug} | 掘り | モネ | {reason} | {rounds} | {len(urls) * 3} | 「いいね」 |")
+        rows.append(f"| {date} | {slug} | 掘り | エージェント | {reason} | {rounds} | {len(urls) * 3} | 「いいね」 |")
     runs = root.parent / "runs.md"
     runs.write_text("\n".join(rows) + "\n", encoding="utf-8")
     return dashboard.collect(root, dashboard.load_runs(runs))
@@ -168,7 +169,7 @@ def main() -> int:
                     marks = [(sel.format(dev=dev, t=first), n) for sel, n, _, _ in dashboard.screen_parts(legend, dev)]
                     shoot(pg, assets / f"guide-{dev}-{key}.webp", marks, clip, WIDTH if dev == "sp" else 0)
                     pg.close()
-            # README に載せる図。印を付けず、サイドバーとトピック詳細が並ぶパソコンの画面を1枚撮る（2026-10-22 かしぇ「図も載せよう」）。
+            # README に載せる図。印を付けず、サイドバーとトピック詳細が並ぶパソコンの画面を1枚撮る（2026-10-22 ユーザーの指摘「図も載せよう」）。
             # README はリポジトリの直下にあるので、図もスキルの外（assets/screenshots/）に置く。スキルを入れた人の手元には要らない
             readme = dashboard.LOGO.parents[3] / "assets" / "screenshots" / "dashboard.webp"
             readme.parent.mkdir(parents=True, exist_ok=True)

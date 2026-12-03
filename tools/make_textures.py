@@ -6,21 +6,22 @@
 描くのにブラウザ（playwright の chromium）を使う。SVG のフィルタの描き方はブラウザに依存するので、毎回同じものでそろえる。
 
 使い方:
-    make_textures.py        … 質感の絵（2倍の解像度・透過）とアイコンを全部描き直す
-    make_textures.py icons  … アイコン（ホーム画面・タブ・アプリの 192px と 512px）だけを描き直す
+    tools/make_textures.py        … 質感の絵（2倍の解像度・透過）とアイコンを全部描き直す
+    tools/make_textures.py icons  … アイコン（ホーム画面・タブ・アプリの 192px と 512px）だけを描き直す
 """
 
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# dashboard・palette はスキルの scripts/ にある。tools/ から回しても読めるように、そこを探す先へ足す
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "skills" / "imozuru" / "scripts"))
 import dashboard  # noqa: E402
 import palette  # noqa: E402
 
 ICON_SIZE = 180  # iPhone のホーム画面のアイコンの大きさ（px）。角の丸めは iPhone がかける
 # 紋の周りの余白。紋は丸いので、iPhone が角を丸めても欠けない。ロゴの SVG の中にも紋の外に約6%の余白がある
-# （0.14 では小さく見えた・2026-10-22 かしぇ「もうちょっとアイコンロゴ大きくていいかも」）
+# （0.14 では小さく見えた・2026-10-22 ユーザーの指摘「もうちょっとアイコンロゴ大きくていいかも」）
 ICON_PAD = 0.05
 # タブの印は 16px（高精細の画面で 32px）で出るので、その倍の 64px で描いて縮めてもらう。
 # 紋だけを透過の地に置くと明るいタブで字が消えた（象牙の線が白地に溶ける）ので、アイコンと同じ胡桃材の地に置く。

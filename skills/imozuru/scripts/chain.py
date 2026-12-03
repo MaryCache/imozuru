@@ -71,7 +71,7 @@ def clean(s: object) -> str:
     文字の向きを変える制御文字（U+202E など）と幅の無い空白も消す。題名の一部を逆向きに見せたり、
     見た目が同じで中身の違う文字列を作ったりできる。ZWJ・ZWNJ は絵文字や一部の文字で要るので残す。
     """
-    return re.sub(r"[\s\x00-\x1f\x7f-\x9f  \u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]+", " ", str(s)).strip()
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]+", " ", str(s)).strip()
 
 
 def author_line(a: dict, aid: str) -> str:

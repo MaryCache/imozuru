@@ -5,6 +5,7 @@ import contextlib
 import http.server
 import importlib.util
 import io
+import json
 import locale
 import os
 import subprocess
@@ -14,12 +15,14 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import warnings
 from pathlib import Path
 from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/imozuru/scripts"
+IMOGUI_SCRIPTS = ROOT / "skills/imogui/scripts"
 
 
 def load(name):
@@ -40,6 +43,52 @@ fetch._dial = watch._dial = lambda ip, port, timeout, src: _socket.create_connec
     ("127.0.0.1" if ip == "93.184.215.14" else ip, port), timeout, src)
 
 
+def omitted_encoding_calls(scripts_dir):
+    """encoding を省いたテキスト I/O と subprocess.run(text=True) を "ファイル:行 呼び出し名" で返す。"""
+    omitted = []
+    for script in sorted(scripts_dir.glob("*.py")):
+        for node in ast.walk(ast.parse(script.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            keywords = {k.arg: k.value for k in node.keywords}
+            # open は組み込みか Path.open（モードを文字列で渡す）だけ。URL の opener.open(req) は除く
+            file_open = name == "open" and (
+                isinstance(func, ast.Name) or not node.args
+                or isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str))
+            text_io = name in ("read_text", "write_text") or file_open
+            text_run = name == "run" and isinstance(keywords.get("text"), ast.Constant) \
+                and keywords["text"].value is True
+            if (text_io or text_run) and "encoding" not in keywords:
+                omitted.append(f"{script.name}:{node.lineno} {name}")
+    return omitted
+
+
+def frontmatter_lines(skill_md):
+    lines = skill_md.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "---", f"{skill_md} に frontmatter が無い"
+    return lines[1:lines[1:].index("---") + 1]
+
+
+def minimal_imogui_topic(topic):
+    """文書（schema-and-checks.md）の最小例から、検査を通る topic_dir を作る。"""
+    doc = (ROOT / "skills/imogui/references/schema-and-checks.md").read_text(encoding="utf-8")
+    example = json.loads(doc.split("```json\n", 1)[1].split("```", 1)[0])
+    quote = example["facts"][0]["quote"]
+    (topic / "sources").mkdir(parents=True)
+    body = ["見出し"] + ["補助の行"] * (quote["line"] - 2) + [quote["text"]]
+    (topic / "sources" / quote["file"]).write_text("\n".join(body) + "\n", encoding="utf-8")
+    (topic / "synthesis.json").write_text(json.dumps(example, ensure_ascii=False), encoding="utf-8")
+
+
+def child_text_encoding():
+    """子のプロセスがパイプへ出す文字コード（Windows では cp932）。親の EncodingWarning は抑える。"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", EncodingWarning)
+        return locale.getpreferredencoding(False)
+
+
 class PackagingTests(unittest.TestCase):
     def test_skill_directory_contains_license(self):
         text = (ROOT / "skills/imozuru/LICENSE").read_text(encoding="utf-8")
@@ -52,37 +101,80 @@ class PackagingTests(unittest.TestCase):
         end = lines[1:].index("---") + 1
         self.assertIn("license: MIT", lines[1:end])
 
+    def test_imogui_directory_contains_license(self):
+        text = (ROOT / "skills/imogui/LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", text)
+        self.assertIn("Copyright (c) 2026 MaryCache", text)
+
+    def test_imogui_frontmatter_declares_license(self):
+        self.assertIn("license: MIT", frontmatter_lines(ROOT / "skills/imogui/SKILL.md"))
+
+    def test_both_skills_ship_the_same_license_text(self):
+        """2つのスキルを別々に配っても同じ条件になる。"""
+        self.assertEqual((ROOT / "skills/imozuru/LICENSE").read_text(encoding="utf-8"),
+                         (ROOT / "skills/imogui/LICENSE").read_text(encoding="utf-8"))
+
 
 class EncodingTests(unittest.TestCase):
     def test_text_io_names_its_encoding(self):
         """encoding を省くと Windows では cp932 で読み書きして落ちる。省いた呼び出しを1つも残さない。"""
-        omitted = []
-        for script in sorted(SCRIPTS.glob("*.py")):
-            for node in ast.walk(ast.parse(script.read_text(encoding="utf-8"))):
-                if not isinstance(node, ast.Call):
-                    continue
-                func = node.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                keywords = {k.arg: k.value for k in node.keywords}
-                # open は組み込みか Path.open（モードを文字列で渡す）だけ。URL の opener.open(req) は除く
-                file_open = name == "open" and (
-                    isinstance(func, ast.Name) or not node.args
-                    or isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str))
-                text_io = name in ("read_text", "write_text") or file_open
-                text_run = name == "run" and isinstance(keywords.get("text"), ast.Constant) \
-                    and keywords["text"].value is True
-                if (text_io or text_run) and "encoding" not in keywords:
-                    omitted.append(f"{script.name}:{node.lineno} {name}")
-        self.assertEqual(omitted, [])
+        self.assertEqual(omitted_encoding_calls(SCRIPTS), [])
+
+    def test_imogui_text_io_names_its_encoding(self):
+        self.assertTrue(list(IMOGUI_SCRIPTS.glob("*.py")), "imogui のスクリプトが見つからない")
+        self.assertEqual(omitted_encoding_calls(IMOGUI_SCRIPTS), [])
+
+    def test_encoding_scan_detects_an_omission(self):
+        """走査が空振りしていないことの確かめ。encoding を省いた小さなスクリプトを必ず拾う。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "bad.py").write_text(
+                "from pathlib import Path\nimport subprocess\nPath('a').read_text()\n"
+                "open('b')\nsubprocess.run(['x'], text=True)\nPath('c').write_text('x', encoding='utf-8')\n",
+                encoding="utf-8")
+            found = omitted_encoding_calls(Path(tmp))
+        self.assertEqual([f.split()[1] for f in found], ["read_text", "open", "run"])
+
+    def test_imogui_check_and_build_run_without_default_encoding(self):
+        """imogui.py が既定の文字コードに頼る箇所を持てば、EncodingWarning をエラーにして落とす。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            topic = Path(tmp) / "topic"
+            minimal_imogui_topic(topic)
+            for sub in ("check", "build"):
+                res = subprocess.run(
+                    [sys.executable, "-I", "-X", "warn_default_encoding", "-W", "error::EncodingWarning",
+                     str(IMOGUI_SCRIPTS / "imogui.py"), sub, str(topic), "--strict"],
+                    capture_output=True, encoding=child_text_encoding(), errors="replace")
+                self.assertEqual(res.returncode, 0, f"{sub}: {res.stdout}{res.stderr}")
+                self.assertNotIn("EncodingWarning", res.stderr)
+            self.assertTrue((topic / "insight.md").is_file())
+            self.assertTrue((topic / "insight.html").is_file())
+
+    def test_imogui_failing_check_also_runs_without_default_encoding(self):
+        """検査が落ちる経路（エラー表示・JSON 出力）でも警告を出さない。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            topic = Path(tmp) / "blank"
+            for args in (["init"], ["check", "--json"]):
+                res = subprocess.run(
+                    [sys.executable, "-I", "-X", "warn_default_encoding", "-W", "error::EncodingWarning",
+                     str(IMOGUI_SCRIPTS / "imogui.py"), args[0], str(topic), *args[1:]],
+                    capture_output=True, encoding=child_text_encoding(), errors="replace")
+                self.assertNotIn("EncodingWarning", res.stderr)
+                self.assertNotIn("Traceback", res.stderr)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
 
     def test_report_check_runs_without_default_encoding(self):
         """既定の文字コードに頼る箇所があれば、EncodingWarning をエラーにして落とす。"""
         # 子のプロセスは、パイプへの出力を手元の文字コード（Windows では cp932）で書き、出せない字だけを置き換える。
         # utf-8 で読むと Windows では読めずに stdout が None になっていた（2026-10-26）
+        # getpreferredencoding は UTF-8 モードだと EncodingWarning を出す。ここで知りたいのは子の出力の文字コードだけのため、
+        # 親の側の警告だけを抑える（子には -W error で警告を厳しく渡す）
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", EncodingWarning)
+            child_encoding = locale.getpreferredencoding(False)
         res = subprocess.run(
             [sys.executable, "-I", "-X", "warn_default_encoding", "-W", "error::EncodingWarning",
              str(SCRIPTS / "report.py"), str(ROOT / "examples/demo"), "--check"],
-            capture_output=True, encoding=locale.getpreferredencoding(False), errors="replace")
+            capture_output=True, encoding=child_encoding, errors="replace")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("照合 OK", res.stdout)
 

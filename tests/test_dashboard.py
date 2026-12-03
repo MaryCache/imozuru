@@ -34,7 +34,7 @@ def symlink_or_skip(test, link, target, **kwargs):
 
 RUNS = """| 日付 | 話題 | 型 | 回した人 | 調査を区切った理由 | 周 | 原文 | 感覚と合った？ |
 |---|---|---|---|---|---|---|---|
-| 2026-10-09 | 古い形（old-topic） | 掘り | モネ | 論点の被覆 | 2 | 3 | 「いいね」 |
+| 2026-10-09 | 古い形（old-topic） | 掘り | エージェント | 論点の被覆 | 2 | 3 | 「いいね」 |
 | 2026-10-20 | new-topic | 掘り | 論点6/6に原文 | 2 | 4 | 未 |
 | 2026-10-21 | new-topic | 見張り | 1回目の check | — | 新着9 | 未 |
 """
@@ -513,6 +513,76 @@ class DashboardTests(unittest.TestCase):
     def test_works_without_ledger(self):
         topics = dash.collect(self.root, dash.load_runs(None))
         self.assertTrue(dash.render(topics, self.root).startswith("<!doctype html>"))
+
+    def test_insight_docs_are_listed_bundled_and_served_when_present(self):
+        import contextlib, io, threading, urllib.request
+        from http.server import ThreadingHTTPServer
+        topic = self.root / "new-topic"
+        (topic / "insight.html").write_text(
+            "<!doctype html><html><head><title>洞察</title></head><body><p>結論</p></body></html>",
+            encoding="utf-8",
+        )
+        (topic / "insight.md").write_text("# 結論\n\n要約。\n", encoding="utf-8")
+        topics = dash.collect(self.root, [])
+        info = next(t for t in topics if t["slug"] == "new-topic")
+        self.assertEqual(info["docs"][0], ("insight.html", "洞察レポート"))
+        self.assertIn(("insight.md", "insight.md"), info["docs"])
+        other = next(t for t in topics if t["slug"] == "empty-topic")
+        self.assertNotIn(("insight.html", "洞察レポート"), other["docs"])
+
+        dest = self.root.parent / (self.root.name + "-insight-bundle")
+        self.addCleanup(lambda: __import__("shutil").rmtree(dest, ignore_errors=True))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dash.write_bundle(topics, self.root, dest), 0)
+        bundled_html = (dest / "new-topic" / "insight.html").read_text(encoding="utf-8")
+        self.assertIn('class="imz-hud"', bundled_html)
+        self.assertTrue((dest / "new-topic" / "insight.md").is_file())
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), dash.make_handler(self.root, [], "kk"))
+        server.RequestHandlerClass.log_message = lambda *a: None
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        served_html = urllib.request.urlopen(base + "/new-topic/insight.html?k=kk").read().decode("utf-8")
+        self.assertIn("結論", served_html)
+        served_md = urllib.request.urlopen(base + "/new-topic/insight.md?k=kk").read().decode("utf-8")
+        self.assertIn("<h1>結論</h1>", served_md)
+
+
+class PrintExpansionTests(unittest.TestCase):
+    """印刷の展開: 洞察レポートの注の引用（ol.notes>li>details）も開く。私用の調査パスはコードに残さない。"""
+
+    NOTES_SELECTOR = "ol.notes>li>details:not([open])"
+
+    def test_print_now_js_opens_insight_note_quotes(self):
+        self.assertIn(self.NOTES_SELECTOR, dash.PRINT_NOW_JS)
+        self.assertIn("details.s:not([open])", dash.PRINT_NOW_JS)
+
+    def test_iframe_print_expansion_opens_insight_note_quotes(self):
+        # 窓口の印刷ボタンの JS 本体（枠の文書を開いてから刷る）にも同じセレクタがある
+        source = (SCRIPTS / "dashboard.py").read_text(encoding="utf-8")
+        line = next(ln for ln in source.splitlines() if "op.push(x)" in ln)
+        self.assertIn(self.NOTES_SELECTOR, line)
+
+    def test_skin_before_print_js_opens_insight_note_quotes(self):
+        skin_spec = importlib.util.spec_from_file_location("dash_skin_print", SCRIPTS / "skin.py")
+        skin_mod = importlib.util.module_from_spec(skin_spec)
+        with patch.dict("sys.modules", {"palette": dash.palette}):
+            skin_spec.loader.exec_module(skin_mod)
+        self.assertIn(self.NOTES_SELECTOR, skin_mod.PRINT_JS)
+
+    def test_no_private_research_paths_in_dashboard_source(self):
+        import re
+        source = (SCRIPTS / "dashboard.py").read_text(encoding="utf-8")
+        # 既定の置き場 ~/research 自体は仕様。その下の調査名（私用のフォルダ）を指す書き方だけを断つ
+        self.assertIsNone(re.search(r"~/research/[A-Za-z0-9]", source))
+        for needle in ("ja-incremental-search", "cognitive-load-dataviz", "obsidian-ime-search"):
+            self.assertNotIn(needle, source, needle)
+
+    def test_module_docstring_says_bundle_includes_insight_report(self):
+        doc = dash.__doc__ or ""
+        self.assertIn("--bundle DIR", doc)
+        self.assertIn("洞察レポート", doc.split("--bundle DIR", 1)[1].split("--serve", 1)[0])
 
 
 if __name__ == "__main__":

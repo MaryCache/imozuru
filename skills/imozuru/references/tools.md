@@ -14,7 +14,7 @@
 
 ## fetch.py の詳細仕様
 
-`scripts/fetch.py <sources_dir> <name> <url> [--no-fallback]`: ダウンロードして本物か確かめ、作業用フォルダで検査して通ったものだけを `sources_dir` へ移す。
+`scripts/fetch.py <sources_dir> <name> <url> [--no-fallback] [--origin <URL|不明>] [--published <YYYY|YYYY-MM|YYYY-MM-DD|不明>]`: ダウンロードして本物か確かめ、作業用フォルダで検査して通ったものだけを `sources_dir` へ移す。
 
 - PDF: `.pdf` と `.txt` を保存する（`pdftotext -layout`・poppler か Xpdf。無ければ `pdfminer.six`）。
   - 文字の層が無い PDF は `pdftoppm` と `tesseract` で OCR する。言語は tesseract の言語データに `jpn`・`jpn_vert` があれば英語に足し、環境変数 `IMOZURU_OCR_LANG` があればそれを使う（海外言語の例: `chi_sim+eng`、`kor+eng`、`deu+eng`、`fra+eng`、`rus+eng`、`ara+eng`）。
@@ -29,14 +29,17 @@
   - 短さの下限は PDF が 3,000字、HTML が 1,000字。日本語・中国語・韓国語（ハングル）の字が3割を超える PDF は HTML と同じ 1,000字で判定する。
   - X は本文が取れないため取りに行かず `FAIL` とし、URL と検索役が拾った抜粋を（未確認）で `map.md` に残す。
 - ファイル名規則: `<著者>-<年>-<短い題>`、arXiv は `arxiv-<番号>-<短い題>`。
+- 一次出典と公開日の記録: `--origin` に二次資料から辿った一次資料の URL（ユーザー名・パスワードを含まない http(s) の URL）か「不明」を、`--published` に公開日（YYYY・YYYY-MM・YYYY-MM-DD・「不明」）を指定すると、`fetch-log.jsonl` の該当の行に `origin`・`published` として残る。英語表記の `unknown`（前後の空白・大文字小文字は問わない）は「不明」として受理し、「不明」で記録する。`--published` に YYYY-MM-DD を書くときは、2026-02-31 のように暦に無い日付を断る。指定しなかったときは、この2つのキーは行に入らない。制御文字や向きを変える字を含む値と、形の誤った値は、通信の前に標準エラーへ理由を出して終了コード 2 で止まる。`--origin=<値>` の形も使え、同じ指定の重複は使い方の誤りになる。
 
 ---
 
 ## ingest.py（ローカル保存資料の取り込み）
 
-`scripts/ingest.py <sources_dir> (--file <path> [--name <name>] [--url <url>] | --inbox <dir>) [--short-ok] [--move-processed]`
+`scripts/ingest.py <sources_dir> (--file <path> [--name <name>] [--url <url>] [--origin <URL|不明>] [--published <YYYY|YYYY-MM|YYYY-MM-DD|不明>] | --inbox <dir>) [--short-ok] [--move-processed]`
 
 ユーザーが自分のブラウザで保存したローカルの HTML・PDF・テキストを、サイズ上限・壁と確認画面の検査・LF 正規化・原子的保存を通して `sources/` へ取り込み、`fetch-log.jsonl` に `"via": "user-browser"` で記録する。HTML 先頭の `saved from url=` コメントや `.meta.json` サイドカーから元 URL を引き継ぐ。頁数や描画本文で本当に短いと確認した資料は `--short-ok` で取り込む（壁検査は維持される）。
+
+一次出典（`origin`）と公開日（`published`）の検査は fetch.py と同じで、`fetch-log.jsonl` の記録も同じ形になる。`--origin`・`--published` は `--file` でだけ指定でき、`--inbox` と同時に指定すると引数の誤りになる（`--inbox` では各ファイルに添える `.meta.json` の `origin`・`published` に書く）。`--file` でも、入力ファイルの隣の `.meta.json`（`<ファイル名>.meta.json` か `<語幹>.meta.json`）を読み、引数の値を優先して合わせる（`--move-processed` では `.meta.json` も `_processed/` へ移る）。`.meta.json` の `origin`・`published` が空文字列・空白だけのときは未指定として扱う。引数の値は `.meta.json` の値より優先される。`.meta.json` の値が不正なときは取り込まずに `FAIL` し、引数の値が不正なときは引数の誤りで止まる。
 
 ---
 
@@ -69,8 +72,12 @@
 ## report.py / digest.py / dashboard.py / watch.py
 
 - `scripts/report.py <topic_dir> [--check]`: `extracts.json` の抜き書きを原文と照合し、合えば `report.html` にする。`--check` は照合だけ。
+  - 引用の下に一次出典を「一次出典」として表示する。引用の `origin`（`extracts.json`）があればそれを、無ければ `fetch-log.jsonl` の `origin` を使う。表示するのは http(s) の URL か「不明」だけで、「不明」なら「一次出典: 不明」と出し、元のページと同じ URL のときは何も出さない。`published` は読み込むが、ページには表示しない。
 - `scripts/digest.py add <topic_dir> [--round N] [--by 誰]`: 標準入力の JSON（検索語ごとのヒット）を `queries.jsonl` に足す。
+  - ヒットに保存されるのは `title`・`url`・`also` だけで、ほかのキーは捨てられる。
+  - 記録ごとに、探索ルートの id を文字列で `route` に、探したが無かった場所を `deadends`（`[{"where": "…", "query"?: "…", "note"?: "…"}]`。`where` は必須）に付けられる。指定したときだけ保存し、空白だけの `route` は保存しない。形が誤っていると、理由を標準エラーへ出して終了コード 1 で止まり、その回の記録は1件も保存しない。
+  - `digest.html` には、検索語の横にルートが、調査記録の末尾に「見つからなかった場所（行き止まり）」の一覧が出る。どちらも無い記録では、従来と同じページになる。
 - `scripts/digest.py <topic_dir> [--check]`: `digest.json` の解説の引用を原文と照合し、合えば検索の記録と合わせて `digest.html` にする。
-- `scripts/dashboard.py [research_dir] [--runs runs.md]`: 調査の保存先（既定 `~/research`）を走査して、調べものの履歴のページ `index.html` を作る。ホームには区切った理由・原文を取得した媒体・たどった周の数の集計を表示し、左の一覧から各調査の詳細（論点・周・原文・文書へのリンク）を開ける。数字はフォルダの記録から数え、記録の無い所は「記録なし」と出す。
-- `scripts/dashboard.py [research_dir] --bundle <dir>`: 履歴のページと各調査の文書（詳細レポート・抜き書き・`map.md`・`log.md`）だけを `<dir>` に写す。原文（`sources/`）は写さない。入れたファイルの一覧を出す。出力した束（バンドル）には原文からの引用が入るため、公開の場所へは置かない。スマホで見る載せ方は検討中（下書き）。
+- `scripts/dashboard.py [research_dir] [--runs runs.md]`: 調査の保存先（既定 `~/research`）を走査して、調べものの履歴のページ `index.html` を作る。ホームには区切った理由・原文を取得した媒体・たどった周の数の集計を表示し、左の一覧から各調査の詳細（論点・周・原文・文書へのリンク）を開ける。数字はフォルダの記録から数え、記録の無い所は「記録なし」と出す。文書の欄には、各調査に `insight.html`（洞察レポート。先頭に並ぶ）と `insight.md` があればそれも出し、束（`--bundle`）と配信（`--serve`）の対象にも入る。
+- `scripts/dashboard.py [research_dir] --bundle <dir>`: 履歴のページと各調査の文書（洞察レポート `insight.html`・`insight.md`、詳細レポート、抜き書き、`map.md`、`log.md`）だけを `<dir>` に写す。原文（`sources/`）は写さない。入れたファイルの一覧を出す。出力した束（バンドル）には原文からの引用が入るため、公開の場所へは置かない。スマホで見る載せ方は検討中（下書き）。
 - `scripts/watch.py add|list|check`: RSS / Atom フィードを監視し、前回からの新着を出す。検索を使わないため費用はかからず結果も揺れない。`DOCTYPE`・`ENTITY` を含むフィードは安全のため読まない。フィードの指定先（URL 等）にタブや改行が含まれる場合は追加しない。

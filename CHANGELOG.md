@@ -13,6 +13,30 @@ imozuruのバージョンごとの変更を記録します。
 ### 追加
 
 - `skills/imozuru/LICENSE` に MIT License を同梱し、`SKILL.md` の frontmatter に `license: MIT` を追加しました。APM や手動で `skills/imozuru/` だけをコピーしたときも、ライセンス文が一緒に配布されるようにします。
+- 相棒スキル `skills/imogui/`（`SKILL.md`・`references/synthesis-method.md`・`references/schema-and-checks.md`・`scripts/imogui.py`・`LICENSE`）を同梱しました。`imozuru` が集めた原文（`sources/`）や手元の一次資料から、一本の論（`insight.md`・`insight.html`）を組みます。
+  - 論は、観測・機構・原理の3層への束ね直し、事実を読む前の予測の登録、最強形の対立説明、前提が崩れたときの結論の変化、独立した文脈での監査を通して組みます。
+  - `scripts/imogui.py`（`init`・`check`・`build`）は、`synthesis.json` を10の検査にかけます。事実の引用を `sources/` の原文へ行番号つきで照合し、1つでも落ちると `insight.md` と `insight.html` を書きません。Python 3.10 以上の標準ライブラリだけで動き、`imozuru` のスクリプトを読み込まないため、`--sources` で指した手元の資料だけでも使えます。
+  - プロファイルは `light`・`standard`（既定）・`deep` の3つです。
+- 探索ルートと検索役の掘り方をまとめた `skills/imozuru/references/search-routes.md` を追加しました。`SKILL.md` の「0周目」「2. たどる」「3. 周の終わりの判断」から参照します。
+  - 検索語より先に、答えが載っている場所を6つの問い（R1〜R6）で決めます。
+  - 検索役は検索結果の抜粋で止めず、本文を開いて2階層まで掘り、二次資料は一次資料の URL（`origin`）まで遡ります。同じ一次資料を引き写した資料は1つの出典系統と数えます。
+  - 探したが無かった場所を行き止まりとして記録し、次の周へ引き継ぎます。
+  - 止める前に、鮮度確認（既出の最新公開日より後の資料を日付順に並ぶ場で探す）と反証探索を1回ずつ行います。
+- `fetch.py` と `ingest.py` に `--origin`（一次出典の URL か「不明」）と `--published`（`YYYY`・`YYYY-MM`・`YYYY-MM-DD` か「不明」）を追加しました。指定したときだけ `fetch-log.jsonl` に `origin` と `published` を記録し、値が不正なときは通信の前に終了コード 2 で止まります。`ingest.py --inbox` では、各ファイルの `.meta.json` に同じ2つを書けます。
+- `digest.py add` の検索記録に、任意の `route`（探索ルートの id）と `deadends`（探したが無かった場所）を追加しました。`digest.html` には、検索語の横にルートが、調査記録の末尾に「見つからなかった場所（行き止まり）」の一覧が出ます。どちらも無い記録は、従来と同じ形で保存されます。
+- `report.py` が、抜き書きのページ（`report.html`）の引用の下に、一次出典を「一次出典」として表示するようにしました。`extracts.json` の引用に任意の `origin` を書くこともできます。
+- `dashboard.py` が、各調査の `insight.html`（洞察レポート）と `insight.md` を文書として一覧に出し、束の書き出し（`--bundle`）と配信（`--serve`）にも含めるようにしました。
+- `imogui` と、3.0 のサーチ強化の試験（`tests/test_imogui.py`・`tests/test_v3_search.py`）を追加しました。
+
+### 変更
+
+- `skills/imozuru/SKILL.md`・`references/tools.md`・`references/theory.md` に、3.0 のサーチ強化を反映しました。`theory.md` には、各決まりを入れた理由を追記しています（設計上の理由で、効果を数字で測った記録はまだありません）。
+- 開発用のスクリプト `make_textures.py` と `make_guide_shots.py` を、`skills/imozuru/scripts/` からリポジトリ直下の `tools/` へ移しました。スキルを入れた人の手元には不要なため、配布するスキルのフォルダから外しています。
+- 配布物のコメントと試験のコメントから、個人的な経緯の記述を整理しました。
+
+### 修正
+
+- 文字コードを指定せずにテキストを読み書きする箇所があり、`EncodingWarning`（`python3 -X warn_default_encoding` で出る警告）の元になっていたため、`encoding="utf-8"` を明示しました（`report.py` と試験）。スクリプトに指定の無い読み書きが残っていないことを確かめる試験も追加しています。
 
 ## [2.3.3] - 2026-11-26
 

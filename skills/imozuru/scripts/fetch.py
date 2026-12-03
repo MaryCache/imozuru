@@ -11,10 +11,12 @@
 同じ本文を Europe PMC の全文 XML から取り、見出し・段落ごとの行の .md にする。
 
 使い方:
-    fetch.py <sources_dir> <name> <url> [--no-fallback]
+    fetch.py <sources_dir> <name> <url> [--no-fallback] [--origin <URL|不明>] [--published <YYYY[-MM[-DD]]|不明>]
 出力（標準出力に1行・タブ区切り）:
     OK   <name> <保存したファイル> <文字数> <先頭の一行>
     FAIL <name> <理由>
+--origin は二次資料から辿った一次資料の URL、--published は公開日。どちらも fetch-log.jsonl に記録する。
+指定が不正なら通信の前に終了コード 2 で止まる。
 """
 
 import codecs
@@ -41,9 +43,10 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import NamedTuple
 from xml.parsers import expat
 
 # 本文として読める最低の文字数。404 ページや認証の壁は数百〜数千文字に収まる。
@@ -1462,7 +1465,7 @@ def clean(s: str) -> str:
     端末を操ったりできる（2026-10-20 の2回目のレビュー）。
     文字の向きを変える制御文字（U+202E など）と幅の無い空白も消す。ZWJ・ZWNJ は絵文字や一部の文字で要るので残す。
     """
-    return re.sub(r"[\s\x00-\x1f\x7f-\x9f  \u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]+", " ", s).strip()
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]+", " ", s).strip()
 
 
 def first_line(text: str) -> str:
@@ -1529,6 +1532,71 @@ def valid_source_name(name: str) -> bool:
             and not re.search(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", name)
             and device not in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
             and not re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", device))
+
+
+# 出典・公開日の値に入れない字。clean() と同じ範囲に、U+061C（アラビア文字の向きを示す字）と行・段落の区切りを加える。
+# 記録は人もスクリプトも読み返すため、向きを偽る字や改行を紛れ込ませる入口を最初に閉じる
+_META_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+UNKNOWN_META = "不明"
+MAX_ORIGIN_CHARS = 2048
+# \d は全角やアラビア数字も通すため、[0-9] で数字を ASCII に限る
+_PUBLISHED_FORM = re.compile(r"([0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2}))?)?")
+
+
+def check_origin(value: object) -> str:
+    """一次出典の値を検査して返す。http(s) の URL か「不明」だけを通し、ほかは ValueError。
+
+    出典は後で report.py がリンクにするため、javascript: や file: のような道は記録の時点で断つ。
+    URL に埋めた資格情報は記録ファイルに残って広がるため、ユーザー名・パスワード付きも断る。
+    英語表記の unknown（前後の空白・大文字小文字は問わない）は「不明」にそろえて返す。
+    """
+    if not isinstance(value, str):
+        raise ValueError("origin は文字列で指定する")
+    if _META_UNSAFE.search(value):
+        raise ValueError("origin に制御文字・向きを変える字は使えない")
+    v = value.strip()
+    if v == UNKNOWN_META or v.lower() == "unknown":
+        return UNKNOWN_META
+    if len(v) > MAX_ORIGIN_CHARS or not re.fullmatch(r"https?://[^\s\"'<>]+", v, re.I):
+        raise ValueError(f"origin は http(s) の URL か「{UNKNOWN_META}」にする")
+    try:
+        parts = urllib.parse.urlsplit(v)
+        _ = parts.port  # 範囲外のポートは、読んだ時点で ValueError になる
+    except ValueError as e:
+        raise ValueError(f"origin の URL を読めない（{e}）") from None
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise ValueError("origin にホストのある http(s) の URL を指定する")
+    if parts.username or parts.password:
+        raise ValueError("origin の URL に資格情報を含めない")
+    return v
+
+
+def check_published(value: object) -> str:
+    """公開日を YYYY-MM-DD・YYYY-MM・YYYY・「不明」のどれかで返す。英語表記の unknown は「不明」にそろえる。
+
+    YYYY-MM-DD の形のときは、実在する暦日か（2026-02-31 や平年の 02-29 は不可）まで確かめる。
+    月までしか無い値は、月が 01-12 の範囲かだけを見る。
+    """
+    if not isinstance(value, str):
+        raise ValueError("published は文字列で指定する")
+    if _META_UNSAFE.search(value):
+        raise ValueError("published に制御文字・向きを変える字は使えない")
+    v = value.strip()
+    if v == UNKNOWN_META or v.lower() == "unknown":
+        return UNKNOWN_META
+    m = _PUBLISHED_FORM.fullmatch(v)
+    if not m:
+        raise ValueError(f"published は YYYY-MM-DD・YYYY-MM・YYYY・「{UNKNOWN_META}」のどれかにする")
+    year, month, day = m.groups()
+    if int(year) < 1 or (month is not None and not 1 <= int(month) <= 12) \
+            or (day is not None and not 1 <= int(day) <= 31):
+        raise ValueError("published の年は 0001 以上、月は 01-12、日は 01-31 にする")
+    if day is not None:
+        try:
+            date(int(year), int(month), int(day))
+        except ValueError:
+            raise ValueError(f"published の {v} は暦に無い日付") from None
+    return v
 
 
 _DOI_CORE = re.compile(r"10\.\d{4,9}/[^\s?#\"'<>]+")
@@ -2020,25 +2088,67 @@ def verify_and_save(
     return 0
 
 
-def _parse_args(argv: list[str]) -> tuple[Path, str, str, bool] | None:
-    """位置引数 3 つ（任意で --no-fallback 1 つ）だけを解釈する。
+class FetchArgs(NamedTuple):
+    sources: Path
+    name: str
+    url: str
+    allow_fallback: bool
+    origin: str | None
+    published: str | None
+
+
+_VALUE_OPTIONS = ("--origin", "--published")
+
+
+def _parse_args(argv: list[str]) -> FetchArgs | None:
+    """位置引数 3 つと、任意の --no-fallback・--origin <値>・--published <値> だけを解釈する。
 
     -o/tmp/x のようなハイフン始まりの壊れた URL をオプションと誤認させず、url_problem へ渡して FAIL(1) にする。
+    argparse を使わないのはこのため。位置引数がちょうど 3 つなら従来どおり全部を位置引数として扱う。
+    使い方の誤り（引数の数・値の欠け・同じ指定の重複）は None、値の中身の誤りは ValueError を返す。
     """
     if len(argv) == 3:
-        return Path(argv[0]), argv[1], argv[2], True
-    if len(argv) == 4 and "--no-fallback" in argv:
-        rest = [a for i, a in enumerate(argv) if i != argv.index("--no-fallback")]
-        return Path(rest[0]), rest[1], rest[2], False
-    return None
+        return FetchArgs(Path(argv[0]), argv[1], argv[2], True, None, None)
+    positional: list[str] = []
+    allow_fallback = True
+    values: dict[str, str] = {}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        flag, eq, inline = arg.partition("=")
+        if arg == "--no-fallback" and allow_fallback:
+            allow_fallback = False
+        elif flag in _VALUE_OPTIONS:
+            if flag in values:
+                return None
+            if eq:
+                values[flag] = inline
+            elif i + 1 < len(argv):
+                i += 1
+                values[flag] = argv[i]
+            else:
+                return None
+        else:
+            positional.append(arg)
+        i += 1
+    if len(positional) != 3:
+        return None
+    origin = check_origin(values["--origin"]) if "--origin" in values else None
+    published = check_published(values["--published"]) if "--published" in values else None
+    return FetchArgs(Path(positional[0]), positional[1], positional[2], allow_fallback, origin, published)
 
 
 def main() -> int:
-    parsed = _parse_args(sys.argv[1:])
+    try:
+        parsed = _parse_args(sys.argv[1:])
+    except ValueError as e:
+        # 標準出力は OK/FAIL の1行だけに保ちたいため、引数の誤りは標準エラーへ出す
+        print(f"引数が不正: {clean(str(e))}", file=sys.stderr)
+        return 2
     if parsed is None:
         print(__doc__, file=sys.stderr)
         return 2
-    sources, name, url, allow_fallback = parsed
+    sources, name, url, allow_fallback, origin, published = parsed
     if not valid_source_name(name):
         print(f"FAIL\t{name!r}\t原文の名前は単一のファイル名にする")
         return 1
@@ -2056,7 +2166,8 @@ def main() -> int:
                                 allow_fallback=allow_fallback, meta=meta)
     finally:
         sys.stdout.write(buf.getvalue())
-    record_fetch(sources, name, url, buf.getvalue(), via=meta.get("via"), resolved_url=meta.get("resolved_url"))
+    record_fetch(sources, name, url, buf.getvalue(), via=meta.get("via"), resolved_url=meta.get("resolved_url"),
+                 origin=origin, published=published)
     return code
 
 
@@ -2068,6 +2179,8 @@ def record_fetch(
     *,
     via: str | None = None,
     resolved_url: str | None = None,
+    origin: str | None = None,
+    published: str | None = None,
 ) -> None:
     """最後の OK/FAIL の行を、調べものの置き場の fetch-log.jsonl に1行足す。書けなくても取得の結果は変えない。
 
@@ -2090,6 +2203,11 @@ def record_fetch(
         entry["via"] = via
     if resolved_url and resolved_url != url:
         entry["resolved_url"] = resolved_url
+    # 一次出典と公開日は指定されたときだけ書く。省いた記録の形は従来と同じに保つ
+    if origin is not None:
+        entry["origin"] = origin
+    if published is not None:
+        entry["published"] = published
     try:
         with (sources.parent / "fetch-log.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")

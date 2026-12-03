@@ -15,6 +15,13 @@ AIの判断能力は形式知・ノウハウを収集することで強化され
 
 2.0のメジャーアップデートでは、人間が読むことに重点を置いて強化しました。
 調べた分野を読み手のレベルに合わせて解説する詳細レポートと、すべての調査を1枚で見返せるダッシュボードを追加しています。
+
+3.0の大型アップデートでは、探し方の強化と、集めた原文の活用の2つを加えました。
+探し方では、探す場所を決める6つの問い、検索結果の先まで掘る2階層掘り、一次出典（`origin`）の記録、行き止まりの記録、鮮度確認、反証探索を加えています。
+集めた原文の活用では、原文から一本の論を組む相棒スキル `imogui` も、このリポジトリに追加しました。
+imoguiは「芋を食う」に由来する名前で、掘った原文を食べて血肉にするスキルです。
+画面（GUI）を操作するツールではありません。
+
 バージョンごとの変更は [CHANGELOG.md](CHANGELOG.md) に記載しています。
 
 ## 既存のAI調査手法との差別化点
@@ -43,6 +50,44 @@ Claudeはまず、問いと、答えるために必要な論点を3〜6個書き
 監視モード（`/imozuru watch <話題>`）は、ここまでの調査の流れとは別に動きます。
 掘って見つけた媒体（QiitaやZennのタグ、note、YouTube、ブログ、arXiv）の新着をRSSで集めて並べます。
 
+## 3.0で強化した探し方
+
+検索語を言い換えるだけで探すと、同じ場所を繰り返し探し、二次資料の引き写しを複数の根拠と数え、最新の資料を見落としやすくなります。
+そこで3.0では、検索語を考える前に、答えが載っている場所を6つの問いで決めます。
+6つの問いと、探す場所の例は次のとおりです。
+
+| 番号 | 問い | 探す場所の例 |
+|---|---|---|
+| R1 | 答えは、一次資料のどの節や付録に記載されているか | 論文の付録や実験設定の節、公式文書の仕様の節、リポジトリのREADMEとdocs |
+| R2 | 日付順に並ぶ場は、どこにあるか | arXivの新着、Hugging FaceのPapersとModels、GitHubの更新順、リリースノート |
+| R3 | 数値で競い、変更を記録し、PRで議論する場は、どこにあるか | ベンチマークの表、リーダーボード、CHANGELOG、PRの議論 |
+| R4 | 界隈の人は、これを何と呼ぶか | 用語集、入門記事、界隈の人が執筆した記事（見つけた俗称や別名は用語に追加して引き直します） |
+| R5 | 困って測った人、再現した人は、どこに記録するか | issue、再現の報告、失敗の記録、フォーラムの相談 |
+| R6 | 名前を拾うための二次資料は、どこにあるか | まとめ記事、百科事典、awesomeリスト（名前だけ拾い、一次資料へ遡ります） |
+
+2本の検索役には、同じ論点を別の問いに沿って探すよう割り振ります。
+どの問いに沿った検索かは、検索記録の `route` にR1〜R6の番号で残します。
+
+検索役は、検索結果の抜粋で止めず、候補のページの本文を開きます。
+掘る範囲は、そのページにあるリンク・脚注・付録・変更履歴・issueを開いた先の、2階層までです。
+二次資料を読んだときは、根拠にしている一次資料のURLまで遡り、`origin`（一次出典）として記録します。
+遡れなかったときは、`origin` を「不明」とし、一次資料を推測で補いません。
+`fetch.py` と `ingest.py` は、英語表記の `unknown` も「不明」として受け付けます。
+同じ一次資料を引き写した資料は、何本あっても1つの出典系統と数えます。
+Claudeは原文を保存するときに、`fetch.py` と `ingest.py` の `--origin` と `--published` で、一次出典と公開日を記録する決まりです。
+記録した一次出典は、抜き書きのページ（`report.html`）で、引用の下に「一次出典」として表示されます。
+
+探したが無かった場所は、検索語と何が無かったかを添えて、行き止まりとして記録します。
+行き止まりは、`digest.html` の調査記録の末尾に一覧されます。
+Claudeは次の周の前にこの記録を読み、検索役への依頼へ書き写すため、同じ場所を探し直しません。
+探すのをやめる前には、鮮度確認と反証探索を1回ずつ挟みます。
+鮮度確認は、最新の動向や一覧を問う調べもので、既出の最新公開日より後の資料だけを、日付順に並ぶ場で探すものです。
+反証探索は、結論に反する資料を探すものです。
+どちらも4周の上限の中で行い、行えなかったときは「届かなかったもの」として報告します。
+
+`skills/imozuru/references/search-routes.md` に、手順と検索役への依頼の雛形があります。
+各決まりを入れた理由は `skills/imozuru/references/theory.md` にありますが、3.0の強化の効果を数字で測った記録はまだありません。
+
 ## 入れ方
 
 ### Claude Code のプラグイン
@@ -54,6 +99,7 @@ Claudeはまず、問いと、答えるために必要な論点を3〜6個書き
 /plugin install imozuru@imozuru
 ```
 
+プラグインを入れると、imozuruとimoguiの両方が入ります。
 プラグインにはバージョン番号を付けていて、使っている人へ更新が届くのは、番号を上げたリリースのときだけです。
 `main` ブランチはいつも最新のリリースと同じ中身で、開発中の修正は `dev` ブランチにあります。
 自動で最新にしたいときは、`/plugin` のマーケットプレイスの画面で imozuru の自動更新を入れてください。
@@ -67,18 +113,21 @@ Claudeはまず、問いと、答えるために必要な論点を3〜6個書き
 npx skills add MaryCache/imozuru
 ```
 
-手動の場合は `skills/imozuru/` を `~/.claude/skills/imozuru/` にコピーしてください。
+このリポジトリの `skills/` にある `imozuru` と `imogui` を入れることができます。
+手動の場合は、`skills/imozuru/` と `skills/imogui/` を、`~/.claude/skills/` の下にそれぞれコピーしてください。
 
 ### Codex CLI
 
-`skills/imozuru/` を `~/.agents/skills/imozuru/` にコピーするか、リンクを作ります。
-リポジトリごとに使いたい場合は、そのリポジトリの `.agents/skills/imozuru/` に置いてください。
+`skills/imozuru/` と `skills/imogui/` の両方を、`~/.agents/skills/` にコピーするか、リンクを作ります。
+リポジトリごとに使いたい場合は、そのリポジトリの `.agents/skills/` に両方のスキルを置いてください。
 
 macOS / Linuxでは次のようにリンクを作れます。
 
 ```sh
 git clone https://github.com/MaryCache/imozuru ~/src/imozuru
-mkdir -p ~/.agents/skills && ln -s ~/src/imozuru/skills/imozuru ~/.agents/skills/imozuru
+mkdir -p ~/.agents/skills
+ln -s ~/src/imozuru/skills/imozuru ~/.agents/skills/imozuru
+ln -s ~/src/imozuru/skills/imogui ~/.agents/skills/imogui
 ```
 
 Windows（PowerShell）では `<clone先>` をcloneした場所の絶対パスに置き換えてください。
@@ -87,6 +136,7 @@ Windows（PowerShell）では `<clone先>` をcloneした場所の絶対パス�
 ```powershell
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.agents\skills"
 New-Item -ItemType Junction -Path "$env:USERPROFILE\.agents\skills\imozuru" -Target "<clone先>\skills\imozuru"
+New-Item -ItemType Junction -Path "$env:USERPROFILE\.agents\skills\imogui" -Target "<clone先>\skills\imogui"
 ```
 
 リンクで入れた場合は、clone先で `git pull` を実行すると更新できます。
@@ -109,6 +159,11 @@ codex --search exec -s workspace-write -c sandbox_workspace_write.network_access
 
 `codex exec` は、gitリポジトリか信頼済みのフォルダの中で動かします。
 それ以外の場所で動かすときは、`exec` のあとに `--skip-git-repo-check` を付けてください。
+
+### Antigravityなどのエージェント
+
+imozuruの `SKILL.md` は、Claude Codeの `Agent`・Codex CLIの `spawn_agent`・Antigravityの `invoke_subagent` など、各エージェントのサブエージェント起動ツールを使う手順を含みます。
+`SKILL.md` 形式のスキルを読むことができるエージェントでは、スキルを読み込む場所に、`skills/imozuru/` と `skills/imogui/` の両方を置きます。
 
 ## 必要なもの
 
@@ -152,6 +207,9 @@ queries.jsonl  検索語ごとのヒットの全件
 fetch-log.jsonl 取得の記録（URL と OK/FAIL）
 digest.json    詳細レポートの解説
 digest.html    詳細レポート（Lv1〜Lv3 の解説と、検索の全記録）
+synthesis.json imoguiが組んだ論の元データ（imoguiの使用時）
+insight.md     洞察レポート（imoguiの使用時）
+insight.html   洞察レポートのページ（imoguiの使用時）
 ```
 
 ## 人間が読む・見返す
@@ -216,6 +274,69 @@ tailscale serve --bg 8765
 配信した画面はアプリとして入れられます。
 スマホでもパソコンのChrome・Edgeでも、右上の入れるボタンを押すと、ブラウザの入れる画面か、そのブラウザでの手順が出ます。
 入れたアプリは合言葉を入力せずに開けます。
+
+## 相棒スキルimogui：掘って、食って、血肉にする
+
+imozuruが集めるのは、要約していない原文の「点」です。
+点のままでは並べて読むことしかできず、判断や設計にはそのまま使用できません。
+そこで相棒スキルimoguiが、ローカルに保存された原文（`sources/`）を食べて、点を一本の論に変えます。
+掘る仕事はimozuru、食べる仕事はimoguiが受け持つ、2段構えの設計です。
+imoguiはWebを検索せず、原文も取得しません。
+
+imoguiが論を作るときは、次の5つを守ります。
+
+- 依頼の項目ごとに節を立てず、結論を観測・機構・原理の3層で束ねます。
+- 事実を読む前に、理論の枠組みが予測する観測を登録します。
+- 退けた対立説明を、その説明を信じる人が最も強く主張する形で記述します。
+- 前提を一覧にし、成り立たなくなったときに結論がどう変わるかを、前提ごとに記述します。
+- 論を設計した会話とは別のサブエージェントか別スレッドに、論理の飛躍や隠れた前提を監査させます。
+
+論に記述する事実は、原文の行と引用を添えて登録します。
+`imogui.py` は、その引用が原文の指定の行の近くに実在するかなど10の検査を機械で行い、1つでも落ちると何も書かずに止まります。
+
+imozuruとimoguiを合わせると、同じ調査から3つのページができます。
+どのページも、読み手の別の問いに答えます。
+
+| ページ | 作るスキル | 中身 | 答える問い |
+|---|---|---|---|
+| `report.html`（抜き書き） | imozuru | 原文から切り出した文を、調査の論点ごとに並べたもの | 原文は何と言っているか |
+| `digest.html`（詳細レポート） | imozuru | Lv1〜Lv3の解説と、検索の全記録 | この分野で何が起きているか |
+| `insight.html`・`insight.md`（洞察レポート） | imogui | 判断や設計に使う、一本の論 | 結論は何で、どの前提が崩れると変わるか |
+
+`insight.html` では、本文の注から、ローカルの原文の前後6行を開くことができます。
+`insight.md` は、同じ論をMarkdownで読むことができるようにしたものです。
+
+Claude Codeでは、調べ終えたあとに次のように依頼します。
+
+```
+/imogui 集めた原文から洞察を出して
+```
+
+Codex CLIでは、依頼の先頭に `$imogui` を付けます。
+原文の本数と目的に応じて、3つのプロファイルから選びます。
+
+| プロファイル | 向く場面 |
+|---|---|
+| `light` | 原文が3〜10本ほどで、短時間の判断材料にするとき |
+| `standard`（既定） | 原文が10〜40本ほどの、通常の調査統合 |
+| `deep` | 重大な意思決定や、反証と追加検証が必要な題材。監査で出た未検証の前提を、imozuruの追加1周や数値の検算で確認してから論を直します |
+
+論は調査フォルダの `synthesis.json` に組み、検査に通ったものだけが `insight.md` と `insight.html` になります。
+
+imoguiはPython 3.10以上の標準ライブラリだけで動き、imozuruのスクリプトを読み込みません。
+そのため `skills/imogui/` だけを写しても動きます。
+資料を置いたフォルダの中を `--sources` で指せば、imozuruを使っていない一次資料でも、同じ検査と生成を実行できます。
+参照する資料は、UTF-8のテキスト（Markdownや、PDFから抽出済みの `.txt`）で用意します。
+`init` が出力する `synthesis.json` の骨組みをエージェントが埋め、`check` で検査し、通ったら `build` で書き出す流れです。
+
+```sh
+python3 skills/imogui/scripts/imogui.py init ./topic
+python3 skills/imogui/scripts/imogui.py check ./topic --sources ./topic/sources --strict
+python3 skills/imogui/scripts/imogui.py build ./topic --sources ./topic/sources
+```
+
+`--sources` で指定できるのは、調査フォルダの内側のフォルダだけです。
+洞察レポートがあると、`dashboard.py` が各トピックの文書欄の先頭に出し、束の書き出し（`--bundle`）と配信（`--serve`）にも含めます。
 
 ## 設計の考え方
 

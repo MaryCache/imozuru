@@ -257,7 +257,7 @@ class FetchLogTests(unittest.TestCase):
             with patch.object(sys, "argv", ["fetch.py", str(sources), "x", "file:///etc/passwd"]), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(fetch.main(), 1)
-            rows = [json.loads(l) for l in (sources.parent / "fetch-log.jsonl").read_text().splitlines()]
+            rows = [json.loads(l) for l in (sources.parent / "fetch-log.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual(rows[0]["status"], "FAIL")
             self.assertEqual(rows[0]["url"], "file:///etc/passwd")
             self.assertIsNotNone(datetime.fromisoformat(rows[0]["at"]).tzinfo)  # 並べ替えに使う時刻
@@ -305,7 +305,7 @@ class ChainLogTests(unittest.TestCase):
                     patch.object(sys, "argv", ["chain.py", "cites", "W9", "--log", tmp, "--round", "2"]), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(chain.main(), 0)
-            row = json.loads((Path(tmp) / "queries.jsonl").read_text())
+            row = json.loads((Path(tmp) / "queries.jsonl").read_text(encoding="utf-8"))
             self.assertEqual((row["round"], row["method"], row["by"]), (2, "cites", "chain.py"))
             self.assertEqual(row["hits"][0]["url"], "https://doi.org/10.1/x")
             self.assertEqual(row["hits"][0]["also"], ["https://example.test/x.pdf"])

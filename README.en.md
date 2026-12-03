@@ -14,6 +14,13 @@ An AI judges better in a field once it has collected that field's explicit knowl
 Gathering the explicit knowledge and know-how written in original sources, as material for the AI's judgement, has been imozuru's role from the start.
 The 2.0 major update puts the weight on what people read.
 It adds a detailed report that explains the field at the reader's level, and a dashboard that shows every investigation on one page.
+
+The 3.0 major update adds two things: stronger searching, and a way to put the gathered sources to use.
+For searching, it adds six questions that decide where to look, two-level digging that goes past the search results, a record of each primary source (`origin`), a record of dead ends, a freshness check, and a search for counter-evidence.
+For putting the sources to use, it also adds a companion skill, `imogui`, to this repository, which builds one argument from the original sources.
+imogui (literally "eating sweet potatoes") is named for digesting the raw sources that imozuru dug up into insights you can act on.
+It is not a GUI tool.
+
 Changes by version are listed in [CHANGELOG.md](CHANGELOG.md) (in Japanese).
 
 The name comes from *imozuru-shiki* (芋づる式), the Japanese idiom for things coming up one after another, like sweet potatoes pulled up on a single vine.
@@ -46,6 +53,44 @@ Finally, it builds a page that lists passages cut from the sources, point by poi
 Watch mode (`/imozuru watch <topic>`) runs separately from the investigation flow above.
 It collects new posts from the venues a dig turned up (Qiita and Zenn tags, note, YouTube, blogs, arXiv) via RSS and lists them.
 
+## Stronger searching in 3.0
+
+Searching by rewording search terms alone tends to look in the same places again and again, to count copies of a secondary source as several pieces of evidence, and to miss the newest sources.
+So in 3.0, before choosing search terms, imozuru decides where the answer is likely to be published, using six questions.
+The six questions, with examples of where to look, are below.
+
+| ID | Question | Where to look (examples) |
+|---|---|---|
+| R1 | Which section or appendix of a primary source holds the answer? | Appendices and experimental-setup sections of papers, specification sections of official documents, a repository's README and docs |
+| R2 | Where are things listed in date order? | New arXiv papers, Hugging Face Papers and Models, GitHub sorted by recent updates, release notes |
+| R3 | Where do people compete on numbers, log changes, and argue in PRs? | Benchmark tables, leaderboards, CHANGELOGs, PR discussions |
+| R4 | What do people in the field call this? | Glossaries, introductory articles, articles by people in the field (nicknames and aliases found there are added to the terms and searched again) |
+| R5 | Where do people who got stuck, measured, or reproduced it write? | Issues, reproduction reports, failure records, forum questions |
+| R6 | Where are the secondary sources to take names from? | Roundup articles, encyclopedias, awesome lists (take only the names, then go back to the primary sources) |
+
+The two searchers are assigned to look for the same point along different questions.
+Which question a search followed is kept as a number from R1 to R6 in the `route` field of the search record.
+
+A searcher does not stop at the excerpts in the search results, and opens the body of each candidate page.
+It digs only as far as two levels: the links, footnotes, appendices, change logs, and issues of that page, opened one level further.
+When it reads a secondary source, it goes back to the URL of the primary source the article rests on and records it as `origin` (the primary source).
+When it cannot go back that far, it records `origin` as "unknown" and does not guess the primary source.
+`fetch.py` and `ingest.py` accept `unknown` (in any letter case) for `--origin` and `--published`, and record it as `不明`, the same value as the Japanese one.
+Sources that merely copy the same primary source count as a single source line, however many there are.
+When Claude saves a source, it records the primary source and the publication date with `--origin` and `--published` of `fetch.py` and `ingest.py`.
+The recorded primary source appears under the quotation on the extract page (`report.html`) as "primary source".
+
+A place that was searched but had nothing is recorded as a dead end, together with the search term and what was missing.
+Dead ends are listed at the end of the search record in `digest.html`.
+Before the next round, Claude reads this record and copies it into the request to the searchers, so the same place is not searched again.
+Before stopping, it also makes one freshness check and one search for counter-evidence.
+The freshness check applies to investigations about recent developments or lists, and looks only for sources published after the latest date already seen, in places listed in date order.
+The search for counter-evidence looks for sources that contradict the conclusion.
+Both take place within the limit of four rounds, and when one could not be done, it is reported as "not reached".
+
+The steps and a template for the request to the searchers are in `skills/imozuru/references/search-routes.md`.
+The reasons for each rule are in `skills/imozuru/references/theory.md`, but there is no record yet that measures the effect of the 3.0 changes in numbers.
+
 ## Install
 
 ### As a Claude Code plugin
@@ -57,6 +102,7 @@ Add this repository as a marketplace and install the plugin.
 /plugin install imozuru@imozuru
 ```
 
+Installing the plugin installs both imozuru and imogui.
 The plugin carries a version number, and users receive updates only when a release raises it.
 The `main` branch always matches the latest release; work in progress lives on the `dev` branch.
 To stay up to date automatically, turn on auto-update for imozuru in the marketplace screen of `/plugin`.
@@ -70,18 +116,21 @@ You can also install it with the [skills](https://github.com/vercel-labs/skills)
 npx skills add MaryCache/imozuru
 ```
 
-To install by hand, copy `skills/imozuru/` to `~/.claude/skills/imozuru/`.
+You can install `imozuru` and `imogui`, both under `skills/` in this repository.
+To install by hand, copy `skills/imozuru/` and `skills/imogui/` into `~/.claude/skills/`, one folder each.
 
 ### Codex CLI
 
-Copy `skills/imozuru/` to `~/.agents/skills/imozuru/`, or link it there.
-To use it in just one repository, put it in that repository's `.agents/skills/imozuru/`.
+Copy both `skills/imozuru/` and `skills/imogui/` to `~/.agents/skills/`, or link them there.
+To use them in just one repository, put both skills in that repository's `.agents/skills/`.
 
 On macOS / Linux, you can create a link like this.
 
 ```sh
 git clone https://github.com/MaryCache/imozuru ~/src/imozuru
-mkdir -p ~/.agents/skills && ln -s ~/src/imozuru/skills/imozuru ~/.agents/skills/imozuru
+mkdir -p ~/.agents/skills
+ln -s ~/src/imozuru/skills/imozuru ~/.agents/skills/imozuru
+ln -s ~/src/imozuru/skills/imogui ~/.agents/skills/imogui
 ```
 
 On Windows (PowerShell), replace `<clone-path>` with the absolute path to your clone.
@@ -90,6 +139,7 @@ Creating a junction does not require administrator rights.
 ```powershell
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.agents\skills"
 New-Item -ItemType Junction -Path "$env:USERPROFILE\.agents\skills\imozuru" -Target "<clone-path>\skills\imozuru"
+New-Item -ItemType Junction -Path "$env:USERPROFILE\.agents\skills\imogui" -Target "<clone-path>\skills\imogui"
 ```
 
 If you installed with a link, run `git pull` in the clone to update.
@@ -112,6 +162,11 @@ codex --search exec -s workspace-write -c sandbox_workspace_write.network_access
 
 `codex exec` runs inside a git repository or a trusted directory.
 To run it anywhere else, add `--skip-git-repo-check` after `exec`.
+
+### Antigravity and other agents
+
+imozuru's `SKILL.md` includes steps for running the searchers with each agent's own subagent launcher, such as `Agent` in Claude Code, `spawn_agent` in Codex CLI, and `invoke_subagent` in Antigravity.
+An agent that can read skills in the `SKILL.md` format needs both `skills/imozuru/` and `skills/imogui/` placed where it loads skills from.
 
 ## Requirements
 
@@ -157,6 +212,9 @@ queries.jsonl  every hit for every search query
 fetch-log.jsonl fetch record (URL and OK/FAIL)
 digest.json    explanation for the detailed report
 digest.html    detailed report (explanations at Lv1 to Lv3, plus the full search record)
+synthesis.json the source data of the argument imogui builds (when imogui is used)
+insight.md     insight report (when imogui is used)
+insight.html   insight report page (when imogui is used)
 ```
 
 ## Reading and looking back
@@ -219,6 +277,70 @@ Without it, the passphrase changes on every start, and an icon added to the home
 The served page can be installed as an app, on a phone and in Chrome or Edge on a PC.
 The install button at the top right opens the browser's install prompt, or shows the steps for that browser.
 The installed app opens without typing the passphrase.
+
+## The companion skill imogui: dig, digest, absorb
+
+What imozuru gathers is the "points" of original sources, not summarised.
+Left as points, they can only be read side by side, and cannot be used as they are for judgement or design.
+So the companion skill imogui digests the sources saved locally (`sources/`) and turns the points into one argument.
+The design has two stages: imozuru digs, and imogui digests.
+imogui does not search the web or fetch sources.
+
+When imogui builds an argument, it keeps to these five rules.
+
+- It does not organise the argument by the points of the request, and binds each conclusion in three layers: observation, mechanism, and principle.
+- It registers the observations that a theoretical framework predicts before reading the facts.
+- It states the rejected opposing explanation in the strongest form that a person who believes it would argue.
+- It lists the assumptions and states, for each one, how the conclusion changes if it stops holding.
+- It has a subagent or a separate thread, different from the conversation that designed the argument, audit it for leaps in logic and hidden assumptions.
+
+Every fact in the argument is registered with a quotation and the line it came from in the sources.
+`imogui.py` runs 10 checks by machine, including whether each quotation really exists near the given lines of its source, and stops without writing anything when even one fails.
+
+Together, imozuru and imogui produce three pages from one investigation.
+Each page answers a different question of the reader.
+
+| Page | Made by | Contents | Question it answers |
+|---|---|---|---|
+| `report.html` (extract page) | imozuru | Passages cut from the sources, listed by research point | What does the original say? |
+| `digest.html` (detailed report) | imozuru | Explanations at Lv1 to Lv3, plus the full search record | What is happening in this field? |
+| `insight.html`, `insight.md` (insight report) | imogui | One argument to use for judgement and design | What is the conclusion, and which assumption, if it stops holding, changes it? |
+
+In `insight.html`, the footnotes in the text open the six lines before and after the quoted line in the local source.
+`insight.md` is the same argument in Markdown.
+
+In Claude Code, ask like this once the investigation is done.
+
+```
+/imogui 集めた原文から洞察を出して
+(Pull insights out of the sources we gathered.)
+```
+
+In Codex CLI, put `$imogui` at the start of the request.
+Choose one of three profiles according to the number of sources and the purpose.
+
+| Profile | When to use it |
+|---|---|
+| `light` | About 3 to 10 sources, as short-turnaround material for a judgement |
+| `standard` (default) | About 10 to 40 sources, an ordinary synthesis of an investigation |
+| `deep` | Major decisions, or topics that need counter-evidence and further checks. Assumptions the audit leaves unverified are checked with one more round of imozuru or a recalculation before the argument is revised |
+
+The argument is assembled in `synthesis.json` in the topic folder, and only one that passes the checks becomes `insight.md` and `insight.html`.
+
+imogui runs on the Python 3.10+ standard library alone and does not import imozuru's scripts.
+So it also works if you copy only `skills/imogui/`.
+If you point `--sources` at a folder holding your materials, it can run the same checks and build on primary sources that imozuru did not collect.
+The materials it reads must be UTF-8 text, such as Markdown or a `.txt` already extracted from a PDF.
+The flow is that an agent fills in the skeleton of `synthesis.json` written by `init`, `check` verifies it, and `build` writes the result once it passes.
+
+```sh
+python3 skills/imogui/scripts/imogui.py init ./topic
+python3 skills/imogui/scripts/imogui.py check ./topic --sources ./topic/sources --strict
+python3 skills/imogui/scripts/imogui.py build ./topic --sources ./topic/sources
+```
+
+`--sources` can only point to a folder inside the topic folder.
+When an insight report exists, `dashboard.py` shows it at the top of each topic's documents, and includes it in the bundle export (`--bundle`) and in serving (`--serve`).
 
 ## Design
 

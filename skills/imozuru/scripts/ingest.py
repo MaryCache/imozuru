@@ -5,11 +5,16 @@
 変換・検証し、fetch-log.jsonl に via="user-browser" で記録する。
 
 使い方:
-    ingest.py <sources_dir> --file <path> [--name <source_name>] [--url <orig_url>] [--short-ok] [--move-processed]
+    ingest.py <sources_dir> --file <path> [--name <source_name>] [--url <orig_url>] [--origin <URL|不明>]
+              [--published <YYYY[-MM[-DD]]|不明>] [--short-ok] [--move-processed]
     ingest.py <sources_dir> --inbox <inbox_dir> [--short-ok] [--move-processed]
 
-入力フォルダに <name>.meta.json（{"url": "...", "name": "...", "short_ok": true}）を添えると
-元 URL や保存名を自動で引き継ぐ。Chrome などが保存した HTML の `saved from url=` コメントも読む。
+入力ファイルの隣に <name>.meta.json（{"url": "...", "name": "...", "short_ok": true, "origin": "...", "published": "..."}）
+を添えると元 URL や保存名を自動で引き継ぐ（--file でも --inbox でも読む。--file では CLI 引数が優先）。
+空文字列・空白だけの origin / published は未指定として扱う。
+Chrome などが保存した HTML の `saved from url=` コメントも読む。
+origin（一次出典）と published（公開日）の検査は fetch.py と同じ。--inbox では 1 つの値を全ファイルに
+当てると誤記録になるため、--origin・--published は --file でだけ指定でき、--inbox では .meta.json に書く。
 """
 
 from __future__ import annotations
@@ -117,16 +122,36 @@ def _extract_url_from_text(text: str) -> str:
     return ""
 
 
-def _load_sidecar(path: Path) -> tuple[dict, Path | None]:
-    """隣に .meta.json があれば読み込む。壊れた JSON は無視せずエラーにする。"""
+def _load_sidecar(path: Path, boundary: Path) -> tuple[dict, Path | None]:
+    """隣に .meta.json があれば読み込む。壊れた JSON は無視せずエラーにする。
+
+    boundary（正規化済み）の外を指すサイドカーは、読む前に断る（--inbox では入力フォルダ、--file では入力ファイルのあるフォルダ）。
+    """
     for sidecar in (path.with_name(path.name + ".meta.json"), path.with_suffix(".meta.json")):
         if sidecar.is_file():
+            if not _is_within(_canonical(sidecar), boundary):
+                raise ValueError("メタ情報のリンクが入力フォルダの外を指している")
             raw = _read_bounded(sidecar)
             meta = json.loads(raw.decode("utf-8"))
             if not isinstance(meta, dict):
                 raise ValueError(f"メタ情報の形が違う: {sidecar.name}")
             return meta, sidecar
     return {}, None
+
+
+def _blank_to_none(value: object) -> object:
+    """空文字列・空白だけの文字列は未指定（None）として扱う。サイドカーに雛形のまま残った "" を断らないため。"""
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+def _check_provenance(origin: object, published: object) -> tuple[str | None, str | None]:
+    """出典と公開日を fetch.py と同じ規則で検査する。None は未指定。不正なら、どちらの値かを含む ValueError。"""
+    return (
+        fetch.check_origin(origin) if origin is not None else None,
+        fetch.check_published(published) if published is not None else None,
+    )
 
 
 def ingest_file(
@@ -138,6 +163,8 @@ def ingest_file(
     short_ok: bool = False,
     allowed_root: Path | None = None,
     move_processed: bool = False,
+    origin: str | None = None,
+    published: str | None = None,
 ) -> int:
     """ローカルの 1 ファイルを変換・検証し、sources_dir へ原子的に保存する。"""
     canon_src = _canonical(src_path)
@@ -157,12 +184,23 @@ def ingest_file(
     sidecar_meta: dict = {}
     sidecar_path: Path | None = None
     try:
+        # --inbox は入力フォルダ、--file は実体のあるフォルダを境界にする。--file でも隣の .meta.json を読む
         if allowed_root is not None:
-            sidecar_meta, sidecar_path = _load_sidecar(src_path)
-            if sidecar_path is not None and not _is_within(_canonical(sidecar_path), allowed_root):
-                raise ValueError("メタ情報のリンクが入力フォルダの外を指している")
+            sidecar_meta, sidecar_path = _load_sidecar(src_path, allowed_root)
+        else:
+            sidecar_meta, sidecar_path = _load_sidecar(canon_src, canon_src.parent)
     except Exception as e:
         print(f"FAIL\t{src_path.name}\tメタ情報を読めない（{fetch.clean(str(e))}）")
+        return 1
+
+    # 引数の指定をメタ情報より優先する（url・name と同じ）。値が不正なら、取り込む前に FAIL にする
+    try:
+        effective_origin, effective_published = _check_provenance(
+            origin if origin is not None else _blank_to_none(sidecar_meta.get("origin")),
+            published if published is not None else _blank_to_none(sidecar_meta.get("published")),
+        )
+    except ValueError as e:
+        print(f"FAIL\t{src_path.name}\t出典・公開日の指定が不正（{fetch.clean(str(e))}）")
         return 1
 
     effective_name = name or str(sidecar_meta.get("name") or "").strip() or _safe_source_name(src_path.stem)
@@ -221,7 +259,8 @@ def ingest_file(
     finally:
         sys.stdout.write(buf.getvalue())
 
-    fetch.record_fetch(sources_dir, effective_name, effective_url, buf.getvalue(), via="user-browser")
+    fetch.record_fetch(sources_dir, effective_name, effective_url, buf.getvalue(), via="user-browser",
+                       origin=effective_origin, published=effective_published)
 
     if code == 0 and move_processed:
         dest_dir = src_path.parent / "_processed"
@@ -287,6 +326,20 @@ def ingest_inbox(
     return 0 if fail == 0 else 1
 
 
+def _argparse_origin(value: str) -> str:
+    try:
+        return fetch.check_origin(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(fetch.clean(str(e))) from None
+
+
+def _argparse_published(value: str) -> str:
+    try:
+        return fetch.check_published(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(fetch.clean(str(e))) from None
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="ユーザーがブラウザで保存した原文を検証付きで sources/ に取り込む。",
@@ -298,9 +351,16 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     group.add_argument("--inbox", type=Path, help="入力フォルダからまとめて取り込む")
     parser.add_argument("--name", default="", help="--file 指定時の保存名")
     parser.add_argument("--url", default="", help="--file 指定時の元 URL")
+    parser.add_argument("--origin", type=_argparse_origin, default=None,
+                        help="--file 指定時の一次出典（http(s) の URL か 不明）")
+    parser.add_argument("--published", type=_argparse_published, default=None,
+                        help="--file 指定時の公開日（YYYY-MM-DD・YYYY-MM・YYYY・不明）")
     parser.add_argument("--short-ok", action="store_true", help="短い本文の下限を緩める（壁検査は維持）")
     parser.add_argument("--move-processed", action="store_true", help="取り込み済みのファイルを _processed/ へ移す")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.inbox is not None and (args.origin is not None or args.published is not None):
+        parser.error("--origin・--published は --file と使う（--inbox では各ファイルの .meta.json に書く）")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -313,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
             url=args.url,
             short_ok=args.short_ok,
             move_processed=args.move_processed,
+            origin=args.origin,
+            published=args.published,
         )
     return ingest_inbox(args.inbox, args.sources, short_ok=args.short_ok, move_processed=args.move_processed)
 

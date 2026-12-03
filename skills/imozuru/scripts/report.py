@@ -16,10 +16,11 @@ extracting＝抜き書き。論点ごとに原文をそのまま切り出して�
 extracts.json の形（例はリポジトリの examples/demo/extracts.json）:
     {"title", "question", "stopped",
      "claims": [{"claim", "status": "根拠あり|一部のみ|根拠なし", "note"?,
-                 "quotes": [{"file", "line", "end"?, "text", "ja"?, "mark"?, "context_note"?, "url"?}]}],
+                 "quotes": [{"file", "line", "end"?, "text", "ja"?, "mark"?, "context_note"?, "url"?, "origin"?}]}],
      "disagreements"?: [{"topic", "quotes": [{..., "who"}]}],
      "unreached"?: ["..."]}
 引用の元のページへのリンクは "url" か、無ければ map.md の「原文（sources/）」の表の「元の URL」か取得の記録（fetch-log.jsonl）から付ける。
+二次資料から辿った一次出典は "origin"（http(s) の URL か「不明」）か、無ければ取得の記録の origin から、引用の下に添える。
 """
 
 import fnmatch
@@ -267,6 +268,111 @@ def _fetched(log_path: str, _mtime: int) -> tuple[dict, dict]:
     return by_file, by_stem
 
 
+# 出典の値に入れない字。fetch.py が記録の時点で断つ範囲と同じ。記録ファイルは手で直せるため、読む側でも見る
+_META_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+UNKNOWN_META = "不明"
+
+
+def safe_origin(value) -> str:
+    """一次出典の値を表示してよい形にして返す。http(s) の URL か「不明」だけを通し、ほかは空文字（表示しない）。
+
+    fetch.check_origin と同じ規則にそろえる（スキームの大文字小文字は問わず、範囲外のポートと資格情報つきは通さない）。
+    記録は手で書き換えられることがあるため、記録時の検査に頼らず表示の側でも断る。
+    """
+    if not isinstance(value, str) or _META_UNSAFE.search(value):
+        return ""
+    value = value.strip()
+    if value == UNKNOWN_META:
+        return value
+    if not re.fullmatch(r"https?://[^\s\"'<>]+", value, re.I):
+        return ""
+    try:
+        parts = urlsplit(value)
+        _ = parts.port  # 範囲外のポートは読んだ時点で ValueError になる
+    except ValueError:
+        return ""
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return ""
+    return "" if parts.username or parts.password else value
+
+
+@lru_cache(maxsize=64)
+def _fetched_origin(log_path: str, _mtime: int) -> tuple[dict, dict]:
+    """取得の記録から、原文ごとの一次出典と公開日を引く表を作る。（ファイル名→記録, 保存名→記録）。
+
+    _fetched と違い、url が空の行（ingest.py で元 URL が不明だった取り込み）も対象にする。
+    出典は元 URL とは別に記録されるため、url の有無に左右させない。
+    """
+    by_file, by_stem = {}, {}
+    try:
+        lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return by_file, by_stem
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or "OK" not in (r.get("status"), r.get("result")):
+            continue
+        # origin・published の無い新しい OK 行も、同じ原文の古い行を打ち消す（一次資料で再取得したら、
+        # 先に二次資料として記録した出典を残さない）。info が空でも上書きする
+        info = {k: r[k] for k in ("origin", "published") if isinstance(r.get(k), str)}
+        file = r.get("file")
+        if isinstance(file, str) and file:
+            file = re.sub(r"^sources/", "", file)
+            by_file[file] = by_file[Path(file).name] = info
+            by_stem[Path(file).stem] = info
+        if isinstance(r.get("name"), str) and r["name"]:
+            by_stem[r["name"]] = info
+    return by_file, by_stem
+
+
+def source_provenance(src_dir: Path, file: str) -> dict:
+    """引用の原文について、取得の記録にある一次出典（origin）と公開日（published）を返す。無ければ空の dict。
+
+    返す値は記録のまま。表示に使うときは safe_origin を通す。
+    """
+    log = Path(src_dir).parent / "fetch-log.jsonl"
+    try:
+        by_file, by_stem = _fetched_origin(str(log), log.stat().st_mtime_ns)
+    except OSError:
+        return {}
+    for n in (file, Path(file).name):
+        if n in by_file:
+            return by_file[n]
+    return by_stem.get(Path(file).stem, {})
+
+
+def _same_page(a: str, b: str) -> bool:
+    """2つの URL が同じページか。http と https、www、末尾の /、# 以降の違いは同じものとして扱う。
+    ポートは別のサーバーを指すため区別する（既定の 80・443 は指定なしと同じ）。"""
+    def key(u: str) -> str:
+        p = urlsplit(u.strip())
+        port = p.port  # 範囲外のポートは ValueError（下で「別のページ」として扱う）
+        port_part = f":{port}" if port not in (None, 80, 443) else ""
+        return (f"{(p.hostname or '').lower().removeprefix('www.')}{port_part}{p.path.rstrip('/')}"
+                + (f"?{p.query}" if p.query else ""))
+    try:
+        return key(a) == key(b)
+    except ValueError:
+        return False
+
+
+def origin_meta_html(origin, page_url: str) -> str:
+    """引用の下に静かに添える「一次出典」。不明なら「一次出典: 不明」、元ページと同じ URL なら何も添えない。"""
+    shown = safe_origin(origin)
+    if not shown:
+        return ""
+    if shown == UNKNOWN_META:
+        return f'<span class="origin">一次出典: {UNKNOWN_META}</span>'
+    if page_url and _same_page(shown, page_url):
+        return ""
+    host = urlsplit(shown).hostname or shown
+    return (f'<span class="origin">一次出典: <a class="src" href="{esc(shown)}" target="_blank" rel="noopener noreferrer">'
+            f'{esc(host)}{OUT_ICON}</a></span>')
+
+
 def source_url(src_dir: Path, file: str) -> str:
     """引用の原文（sources/ からの相対）の元の URL を引く。見つからなければ空。
     map.md の「原文（sources/）」の表を先に見て、無ければ取得の記録（fetch-log.jsonl）を見る。
@@ -321,6 +427,10 @@ def quote_html(src_dir: Path, q: dict, ctx: list[str], c0: int) -> str:
     url = link_url(q.get("url")) or source_url(src_dir, q["file"])
     if url:
         meta.append(f'<a class="src" href="{esc(url)}" target="_blank" rel="noopener noreferrer">元のページを開く{OUT_ICON}</a>')
+    # 引用に origin があればそれを、無ければ取得の記録のものを使う。どちらも無ければ何も足さない
+    origin = q["origin"] if "origin" in q else source_provenance(src_dir, q["file"]).get("origin")
+    if origin_html := origin_meta_html(origin, url):
+        meta.append(origin_html)
     if q.get("mark"):
         meta.append(f'<span class="mark">{esc(q["mark"])}</span>')
     if q.get("context_note"):

@@ -257,7 +257,7 @@ class ToolLimitTests(unittest.TestCase):
                 result = fetch.run_tool([sys.executable, "-c", script], capture_output=True, encoding="utf-8")
             self.assertIsNone(result)
             self.assertLess(time.monotonic() - started, 15)
-            grandchild = int(pid_file.read_text())
+            grandchild = int(pid_file.read_text(encoding="utf-8"))
             time.sleep(0.2)
             if os.name != "nt":
                 with self.assertRaises(ProcessLookupError):
@@ -668,7 +668,7 @@ class DeepSeekSplitReviewTests(unittest.TestCase):
                 + "You are seeing this because the administrator set up Anubis. " * 20)
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as out, \
                 patch.object(fetch, "download", return_value=(b"<html>anubis</html>", "text/html")), \
-                patch.object(fetch, "html_to_md", side_effect=lambda url, o, *a: (o.write_text(page), page)[1]), \
+                patch.object(fetch, "html_to_md", side_effect=lambda url, o, *a: (o.write_text(page, encoding="utf-8"), page)[1]), \
                 patch.object(fetch, "pdf_save", return_value=False), \
                 patch.object(fetch, "resolve", lambda host: {PUBLIC_IP}), \
                 patch.object(sys, "argv", ["fetch.py", tmp, "paper", "https://example.test/x"]):

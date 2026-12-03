@@ -1,10 +1,10 @@
 """imozuru が書き出す文書（抜き書き・詳細レポート・map.md と log.md の表示）の共通の見た目。
 
 履歴ダッシュボードに合わせて、コルク板の地に象牙の紙をピンで留め、その上に中身を載せる
-（2026-10-22 かしぇ「抜き書きと詳細レポートのフォーマットも　ダッシュボード側のデザインに合わせたい」）。
+（2026-10-22 ユーザーの指摘「抜き書きと詳細レポートのフォーマットも　ダッシュボード側のデザインに合わせたい」）。
 紙は1つの話題ごとに1枚（.sheet）。色は palette.py の値だけを使い、質感は assets/ の PNG を埋め込む。
 md の表示（md_html）は、map.md・log.md を文字のまま見せていたのを、見出し・箇条書き・表などに組む
-（同日かしぇ「mdはちゃんとプレビューするようにしたい」）。
+（同日ユーザーの指摘「mdはちゃんとプレビューするようにしたい」）。
 """
 
 import base64
@@ -25,7 +25,7 @@ CSP_FONTS = "style-src 'unsafe-inline' https://fonts.googleapis.com; font-src ht
 
 
 def texture(name: str) -> str:
-    """質感の PNG（make_textures.py が作る）を CSS の url() にする。無ければ平らな色のまま（none）"""
+    """質感の PNG（tools/make_textures.py が作る）を CSS の url() にする。無ければ平らな色のまま（none）"""
     png = ASSETS / f"{name}.png"
     if not png.is_file():
         return "none"
@@ -34,7 +34,7 @@ def texture(name: str) -> str:
 
 def _head_meta() -> str:
     """どのページの head にも置く指定。ダッシュボードと文書の両方が使う。
-    タブの印（favicon.png・make_textures.py が作る）は data: で埋め込む。束を file:// で開いても、
+    タブの印（favicon.png・tools/make_textures.py が作る）は data: で埋め込む。束を file:// で開いても、
     窓口の合言葉が要るページでも、別のファイルを取りに行かずに出る。
     format-detection は、iPhone の Safari が日付や件数の数字の並びを電話番号のリンクに変えるのを止める"""
     meta = '<meta name="format-detection" content="telephone=no">'
@@ -142,7 +142,7 @@ details[open]:not(.closing)>summary::before{transform:rotate(90deg)}
 CSS = (CSS.replace("@@VARS@@", SKIN_VARS).replace("@@HEAD@@", HEAD_FONT)
        .replace("@@CORK@@", texture("cork")).replace("@@PAPER@@", texture("paper")))
 
-# 印刷と PDF の見た目（2026-10-25 かしぇ「pdf出力できるといいかも？」）。コルク板と紙の質感・ピン・影は外して白い紙に刷り、
+# 印刷と PDF の見た目（2026-10-25 ユーザーの指摘「pdf出力できるといいかも？」）。コルク板と紙の質感・ピン・影は外して白い紙に刷り、
 # 戻るボタンと編の切り替えの札は消す。選んでいる編だけを刷り、その編の名前は読み上げ用の見出しを見せて示す。
 # 引用と問いはページの境目で割らない。ダッシュボードは、前に書き出した文書にも同じものを差し込んでから印刷する
 PRINT_CSS = """
@@ -155,7 +155,7 @@ main{max-width:none;padding:0}
 .imz-hud,.tabs,nav,figure.quote>details{display:none!important}
 .lv>h2.sr{position:static;width:auto;height:auto;overflow:visible;clip:auto;white-space:normal;font-size:1.1rem;margin:0 0 .4rem}
 figure.quote,.quiz,dt,ul.claims li,tr{break-inside:avoid}
-/* 引用は枠と左の線と「原文 N」の札を外し、字下げだけで示す（2026-10-25 かしぇが「引用は字下げだけにする」を選んだ）。
+/* 引用は枠と左の線と「原文 N」の札を外し、字下げだけで示す（2026-10-25 ユーザーが「引用は字下げだけにする」を選んだ）。
    抜き書き・詳細レポートの見た目の指定はこの後ろに来るので、!important で上書きする */
 figure.quote{background:none!important;border:0!important;border-radius:0!important;padding:0 0 0 1.6em!important;margin:.3rem 0 .9rem!important}
 figure.quote blockquote{border-left:0!important;padding-left:0!important}
@@ -168,10 +168,10 @@ a{color:inherit;text-decoration:none}
 """
 CSS += PRINT_CSS
 
-# 印刷の直前に、選んでいる編の文の根拠（details.s）と問いの答え（details.ans）を開き、刷り終えたら元に戻す。
+# 印刷の直前に、選んでいる編の文の根拠（details.s）・問いの答え（details.ans）・洞察レポートの注の引用（ol.notes の details）を開き、刷り終えたら元に戻す。
 # 紙では押して開けないので、根拠の引用は文のすぐ下に出しておく。原文の前後や検索の全件は閉じたまま（長すぎる）
 PRINT_JS = ("(function(){var opened=[];addEventListener('beforeprint',function(){"
-            "document.querySelectorAll('details.s:not([open]),details.ans:not([open])').forEach(function(d){d.open=true;opened.push(d)})});"
+            "document.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.notes>li>details:not([open])').forEach(function(d){d.open=true;opened.push(d)})});"
             "addEventListener('afterprint',function(){opened.forEach(function(d){d.open=false});opened=[]})})();")
 
 
@@ -180,7 +180,12 @@ PRINT_JS = ("(function(){var opened=[];addEventListener('beforeprint',function()
 # リンクは http(s) だけにする。対応するのは imozuru の map.md・log.md が使う形だけ
 # （見出し・段落・箇条書き・番号つき・チェックボックス・表・コードの囲み・引用・区切り線・太字・コード・リンク）
 
-URL_RE = re.compile(r"https?://[^\s<>\"'）」]+")
+# URL は escape 済みの文に対して探す。html.escape が作る &gt; &lt; &quot; &#x27; の手前で止めないと、
+# 「<https://…>」の閉じ側 &gt; まで URL に吸い込み、リンク先が https://…%3E に壊れる。&amp; は URL の一部として通す。
+_URL_BODY = r"https?://(?:(?!&gt;|&lt;|&quot;|&#x27;)[^\s<>\"'）」])+"
+URL_RE = re.compile(_URL_BODY)
+# Markdown の自動リンク <https://…>。表示では山括弧を落とし、リンクだけを残す
+_AUTOLINK_OR_URL_RE = re.compile(rf"&lt;({_URL_BODY})&gt;|({_URL_BODY})")
 
 
 def _safe_url(u: str) -> str | None:
@@ -204,10 +209,13 @@ def inline(text: str) -> str:
         return f'<a href="{url}" target="_blank" rel="noopener noreferrer">{m.group(1)}</a>' if url else m.group(0)
     out = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", mdlink, out)
     # 囲みの無い URL もリンクにする。すでに <a> の中にあるものは触らない
+    def autolink(m):
+        url = m.group(1) or m.group(2)
+        if not _safe_url(url):
+            return m.group(0)
+        return f'<a href="{url}" target="_blank" rel="noopener noreferrer">{url}</a>'
     parts = re.split(r"(<a [^>]*>.*?</a>)", out)
-    out = "".join(p if p.startswith("<a ") else URL_RE.sub(
-        lambda m: (f'<a href="{m.group(0)}" target="_blank" rel="noopener noreferrer">{m.group(0)}</a>'
-                   if _safe_url(m.group(0)) else m.group(0)), p) for p in parts)
+    out = "".join(p if p.startswith("<a ") else _AUTOLINK_OR_URL_RE.sub(autolink, p) for p in parts)
     out = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", out)
     return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], out)
 
@@ -320,7 +328,7 @@ def md_html(text: str) -> str:
     return "\n".join(out)
 
 
-# 折りたたみ（details）の開閉を、高さの動きでつなぐ。details は既定では一瞬で開閉する（2026-10-22 かしぇ「▼要素のアニメーションがそっち側にない」）。
+# 折りたたみ（details）の開閉を、高さの動きでつなぐ。details は既定では一瞬で開閉する（2026-10-22 ユーザーの指摘「▼要素のアニメーションがそっち側にない」）。
 # 開くときは開いた高さまで伸ばし（長いほど少し長く・上限 0.42 秒・減速）、閉じるときは見出しの高さまで縮めてから open を外す（0.24 秒）
 DETAILS_JS = ("(function(){var RM=matchMedia('(prefers-reduced-motion:reduce)');"
               "document.querySelectorAll('details').forEach(function(d){var s=d.querySelector('summary'),an=null;if(!s||!d.animate)return;"
@@ -335,11 +343,11 @@ DETAILS_JS = ("(function(){var RM=matchMedia('(prefers-reduced-motion:reduce)');
 
 
 # ダッシュボードの本体の枠（iframe）に開かれたときだけ、指の位置を親へ送る。枠の上の指の動きは親に届かず、
-# 横に引いて一覧を開く操作が効かなかった（2026-10-22 かしぇ「サイドバー引っ張って開けないのは結構きつい」）。
+# 横に引いて一覧を開く操作が効かなかった（2026-10-22 ユーザーの指摘「サイドバー引っ張って開けないのは結構きつい」）。
 # 送るのは位置だけで、縦のスクロールはこの文書がそのまま受ける。横にスクロールできる表の上で始めた操作は送らない（表に譲る）。
 # ファイルを直接開いた束でも届くよう postMessage で送る。
 # 文書の一番上から下へ引いたときは「引っぱって更新」として引いた量（pull）を送り、この文書のスクロールと弾みは止める
-# （同日かしぇ「引っぱって更新も足して」）。向きは 10px 動くまで決めない（親の本体と同じ）
+# （同日ユーザーの指摘「引っぱって更新も足して」）。向きは 10px 動くまで決めない（親の本体と同じ）
 FRAME_JS = ("(function(){if(window.parent===window)return;var on=false,mode='',x0=0,y0=0,top=false;"
             "function post(o){o.imz='touch';parent.postMessage(o,'*')}"
             "function send(k,e){var p=e.changedTouches[0];post({type:k,x:p.clientX,y:p.clientY})}"
