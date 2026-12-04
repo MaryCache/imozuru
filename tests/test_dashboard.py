@@ -548,6 +548,74 @@ class DashboardTests(unittest.TestCase):
         served_md = urllib.request.urlopen(base + "/new-topic/insight.md?k=kk").read().decode("utf-8")
         self.assertIn("<h1>結論</h1>", served_md)
 
+    def test_shelf_switcher_and_insight_stale_detection(self):
+        import importlib.util
+        imogui_path = Path(__file__).resolve().parents[1] / "skills/imogui/scripts/imogui.py"
+        spec_i = importlib.util.spec_from_file_location("imogui_for_dash", imogui_path)
+        imogui_mod = importlib.util.module_from_spec(spec_i)
+        spec_i.loader.exec_module(imogui_mod)
+
+        topic = self.root / "new-topic"
+        # 1) 旧版（スナップショット meta 無し）は stale=False で後方互換
+        (topic / "insight.html").write_text(
+            "<!doctype html><html><head><title>洞察</title></head><body><p>結論</p></body></html>",
+            encoding="utf-8",
+        )
+        info = self.collect()["new-topic"]
+        self.assertTrue(info["has_insight"])
+        self.assertFalse(info["insight_stale"])
+        page = dash.render(list(self.collect().values()), self.root)
+        self.assertIn('data-shelf="imozuru" aria-pressed="true"', page)
+        self.assertIn('data-shelf="imogui" aria-pressed="false"', page)
+        self.assertIn('<span lang="en">imogui</span><b>1</b>', page)
+        self.assertIn('data-slug="new-topic" data-insight="1"', page)
+        self.assertIn('class="shelf-none" hidden', page)
+        self.assertIn("<dt>洞察</dt><dd><b>1</b>件</dd>", page)
+        self.assertNotIn("chip stale", page)
+
+        # 2) imogui.py と dashboard.py のスナップショット計算が完全一致する
+        snap_str = imogui_mod.sources_snapshot(topic / "sources")
+        dash_count, dash_hex = dash.sources_snapshot(topic / "sources")
+        self.assertEqual(snap_str, f"v1:{dash_count}:{dash_hex}")
+        (topic / "insight.html").write_text(
+            f'<!doctype html><html><head><meta name="imogui-sources-snapshot" content="{snap_str}"><title>洞察</title></head><body><p>結論</p></body></html>',
+            encoding="utf-8",
+        )
+        info = self.collect()["new-topic"]
+        self.assertFalse(info["insight_stale"])
+
+        # 3) 外向き symlink を sources/ に置いてもスナップショットに影響せず stale にならない
+        with tempfile.TemporaryDirectory() as out_tmp:
+            secret = Path(out_tmp) / "secret.md"
+            secret.write_text("秘密", encoding="utf-8")
+            symlink_or_skip(self, topic / "sources" / "outside.md", secret)
+            self.assertFalse(self.collect()["new-topic"]["insight_stale"])
+            (topic / "sources" / "outside.md").unlink()
+
+        # 4) 原文を 1 本追加 → stale=True, delta=+1, バッジ「原文 +1」
+        (topic / "sources" / "c.md").write_text("追加の原文", encoding="utf-8")
+        info = self.collect()["new-topic"]
+        self.assertTrue(info["insight_stale"])
+        self.assertEqual(info["insight_delta"], 1)
+        page_added = dash.render(list(self.collect().values()), self.root)
+        self.assertIn('<span class="chip stale">原文 +1</span>', page_added)
+        self.assertIn("洞察レポート生成後に原文が更新されています（原文 +1", page_added)
+
+        # 5) 追加を消して既存ファイルを編集 → stale=True, delta=0, 「原文変更」
+        (topic / "sources" / "c.md").unlink()
+        (topic / "sources" / "b.md").write_text("差し替えた原文", encoding="utf-8")
+        info = self.collect()["new-topic"]
+        self.assertTrue(info["insight_stale"])
+        self.assertEqual(info["insight_delta"], 0)
+        self.assertEqual(dash.stale_label(info), "原文変更")
+
+        # 6) 1 本削除 → delta=-1, 「原文 -1」
+        (topic / "sources" / "b.md").unlink()
+        info = self.collect()["new-topic"]
+        self.assertTrue(info["insight_stale"])
+        self.assertEqual(info["insight_delta"], -1)
+        self.assertEqual(dash.stale_label(info), "原文 -1")
+
 
 class PrintExpansionTests(unittest.TestCase):
     """印刷の展開: 洞察レポートの注の引用（ol.notes>li>details）も開く。私用の調査パスはコードに残さない。"""

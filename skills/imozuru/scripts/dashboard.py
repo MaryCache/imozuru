@@ -21,10 +21,12 @@
 import base64
 import hashlib
 import html
+import io
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import unicodedata
@@ -61,6 +63,8 @@ SOURCE_ROW = re.compile(r"^\|(.+)\|\s*$", re.M)
 URL = re.compile(r"https?://[^\s|)>\]]+")
 # 日本語のフォルダ名を残しつつ、CSS の構文になる文字を一覧に入れない（2026-10-22 脆弱性レビュー）
 SLUG = re.compile(r"[\w-]+")
+# imogui.py が insight.html の <head> に埋め込む原文スナップショット（形式: v1:<本数>:<16桁hex>）
+SNAPSHOT_META = re.compile(r'<meta\s+name="imogui-sources-snapshot"\s+content="v1:(\d+):([0-9a-f]{16})"\s*/?>')
 
 
 def classify(reason: str) -> str:
@@ -178,6 +182,70 @@ def count_sources(src: Path) -> int:
     return len(stems)
 
 
+def sources_snapshot(src: Path) -> tuple[int, str]:
+    """sources/ の本数と内容ハッシュを返す（imogui.py の sources_snapshot と同一仕様）。
+    Why: imogui.py を import せずに独立動作を保ちつつ、insight.html 生成後の原文追加・変更を検知する。
+    symlink は境界の外へ抜ける経路になるため辿らず、隠しファイルも省く。"""
+    if not src.is_dir() or src.is_symlink():
+        return 0, hashlib.sha256().hexdigest()[:16]
+    base = Path(os.path.realpath(src))
+    overall = hashlib.sha256()
+    stems: set[tuple[str, str]] = set()
+    for dirpath, dirs, files in os.walk(base, followlinks=False):
+        dirs[:] = sorted(
+            d for d in dirs
+            if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))
+        )
+        cur_dir = Path(dirpath)
+        rel_dir = "" if cur_dir == base else cur_dir.relative_to(base).as_posix()
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            full = cur_dir / fname
+            if os.path.islink(full):
+                continue
+            rel = f"{rel_dir}/{fname}" if rel_dir else fname
+            try:
+                st = os.lstat(full)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                fh = hashlib.sha256()
+                # Why: io.FileIO を使い、バイナリ読み込みで encoding 未指定検査に誤反応させずチャンク読みする
+                with io.FileIO(full, "rb") as f:
+                    for chunk in iter(lambda: f.read(65536), b""):
+                        fh.update(chunk)
+                stems.add((rel_dir, full.stem))
+                overall.update(f"{rel}\0{st.st_size}\0{fh.hexdigest()}\n".encode("utf-8"))
+            except OSError:
+                overall.update(f"{rel}\0err\n".encode("utf-8"))
+    return len(stems), overall.hexdigest()[:16]
+
+
+def insight_snapshot(path: Path) -> tuple[int, str] | None:
+    """insight.html の先頭から生成時点のスナップショットを読む。記録が無い旧版や読めないときは None。"""
+    if not topic_file(path):
+        return None
+    try:
+        with io.FileIO(path, "rb") as f:
+            head = f.read(8192).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    m = SNAPSHOT_META.search(head)
+    if not m:
+        return None
+    return int(m.group(1)), m.group(2)
+
+
+def stale_label(t: dict) -> str:
+    """洞察レポート生成後に原文が変わったトピックに出す短い印。"""
+    delta = t.get("insight_delta", 0)
+    if delta > 0:
+        return f"原文 +{delta}"
+    if delta < 0:
+        return f"原文 {delta}"
+    return "原文変更"
+
+
 def source_hosts(map_text: str) -> list[str]:
     """map.md の原文の表から、元の URL のホストを1行1つ拾う。"""
     hosts = []
@@ -254,6 +322,22 @@ def topic_info(d: Path, runs: list[dict]) -> dict:
                                                        ("report.html", "抜き書き"), ("insight.md", "insight.md"),
                                                        ("map.md", "map.md"), ("log.md", "log.md"))
                     if topic_file(d / name)]
+    has_insight = any(name == "insight.html" for name, _ in info["docs"])
+    info["has_insight"] = has_insight
+    info["insight_stale"] = False
+    info["insight_delta"] = 0
+    info["insight_snap_count"] = None
+    info["insight_cur_count"] = None
+    # insight.html があってスナップショットを持つトピックだけハッシュを取り、走査全体の重さを抑える
+    if has_insight:
+        snap = insight_snapshot(d / "insight.html")
+        if snap is not None:
+            cur = sources_snapshot(d / "sources")
+            info["insight_snap_count"] = snap[0]
+            info["insight_cur_count"] = cur[0]
+            if cur != snap:
+                info["insight_stale"] = True
+                info["insight_delta"] = cur[0] - snap[0]
     return info
 
 
@@ -715,13 +799,13 @@ body,main{{background-color:var(--cork);background-image:{texture_url("cork")};b
 .tally .plate-name{{margin:0 0 16px;padding-bottom:10px;border-bottom:1px solid var(--line);font-family:var(--head);
 font-size:13px;font-weight:500;letter-spacing:.24em;color:var(--sub)}}
 .plate-name span{{font-family:"EB Garamond",serif;font-size:15px;letter-spacing:.08em;margin-right:.3em}}
-.tally dl{{display:grid;grid-template-columns:1fr 1fr;margin:0}}
+.tally dl{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0}}
 .tally dl>div+div{{border-left:1px solid var(--line);padding-left:28px}}
 .tally dt{{font-family:var(--head);font-size:15px;letter-spacing:.12em;color:var(--sub)}}
 .tally dd{{margin:4px 0 0;font-family:var(--head);font-size:16px;color:var(--sub)}}
 .tally b{{font-family:"EB Garamond",serif;font-weight:500;font-size:clamp(44px,5vw,64px);line-height:1;color:var(--ink);
 font-variant-numeric:lining-nums tabular-nums;margin-right:6px}}
-@media (max-width:760px){{.home .tally{{padding:14px 16px 14px}}.tally dl>div+div{{padding-left:16px}}.tally .plate-name{{margin-bottom:12px}}}}
+@media (max-width:760px){{.home .tally{{padding:14px 16px 14px}}.tally dl>div+div{{padding-left:12px}}.tally b{{font-size:clamp(28px,7.5vw,44px)}}.tally .plate-name{{margin-bottom:12px}}}}
 /* 一覧のスクロールバーは細くし、地の色に沈める。触れているときだけ少し明るくする（2026-10-22 ユーザーの指摘「ブラウザ標準のものを使っていてダサい」）。
    一覧の端まで来たあとのスクロールは本文へ渡さない（同「本文側がスクロールされるバグ」） */
 aside{{overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:{palette.mix("sub", 30)} transparent}}
@@ -1004,8 +1088,20 @@ footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid va
 .brand{position:absolute;top:0;left:0;right:0;height:var(--brand-h);z-index:2;pointer-events:none;display:flex;flex-direction:column;align-items:flex-start;padding:18px 18px 0}
 /* ロゴの帯の下端のぼかしと薄れは外した。一覧がスクロールしていた頃、ロゴの下へ流れ込む項目を薄く見せるためのものだった。
    ページ送りになって項目はロゴの下へ入らなくなり、薄れだけが一覧の先頭に影のようにかかった（2026-10-22 ユーザーの指摘「不要な影が一覧の先頭にかかってる」） */
+/* 棚の切り替え（imozuru 調査一覧 ⇄ imogui 洞察レポート一覧）。検索欄と同じ半透明の面でロゴ直下へ収める */
+.shelf{display:grid;grid-template-columns:1fr 1fr;gap:4px;align-self:stretch;margin-top:10px;padding:3px;border:1px solid var(--line);border-radius:9px;
+background:color-mix(in oklch,var(--glass) 5%,transparent);pointer-events:auto}
+.shelf button{display:flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:4px 8px;border:0;border-radius:6px;background:none;
+color:var(--sub);font:inherit;font-size:.82rem;cursor:pointer;transition:background .15s,color .15s}
+.shelf button b{font-family:var(--latin);font-weight:500;font-size:.82rem;opacity:.85;font-variant-numeric:lining-nums tabular-nums}
+.shelf button[aria-pressed="true"]{background:color-mix(in oklch,var(--glass) 13%,transparent);color:var(--ink);box-shadow:inset 0 -2px 0 var(--src)}
+.shelf button[data-shelf="imogui"][aria-pressed="true"]{box-shadow:inset 0 -2px 0 var(--bar)}
+.shelf button:hover,.shelf button:focus-visible{color:var(--ink)}
+.shelf button:focus-visible{outline:2px solid var(--src);outline-offset:1px}
+@media (max-width:760px){.shelf button{min-height:38px}}
+@media (prefers-reduced-motion:reduce){.shelf button{transition:none}}
 /* 一覧の検索。打つたびに一覧を絞る。iPhone は 16px 未満の入力欄に触れると画面を拡大するので、スマホでは 16px にする */
-.find{position:relative;display:flex;align-items:center;align-self:stretch;margin-top:12px;pointer-events:auto}
+.find{position:relative;display:flex;align-items:center;align-self:stretch;margin-top:8px;pointer-events:auto}
 .find .lens{position:absolute;left:11px;color:var(--sub);pointer-events:none}
 .find input{width:100%;height:38px;margin:0;padding:0 34px;border:1px solid var(--line);border-radius:8px;
 background:color-mix(in oklch,var(--glass) 6%,transparent);color:var(--ink);font:inherit;font-size:14.5px;-webkit-appearance:none;appearance:none}
@@ -1020,11 +1116,11 @@ background:color-mix(in oklch,var(--glass) 6%,transparent);color:var(--ink);font
 aside .hit{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.74rem;line-height:1.5;color:var(--sub);margin-top:2px}
 aside .hit b{font-weight:600;color:var(--ink);margin-right:.6em}
 aside li.off{display:none}
-.find-none{margin:12px 10px 0 16px;color:var(--ink);font-size:.88rem}
-.find-none[hidden]{display:none}
-.find-none p{margin:0 0 4px}.find-none .where{color:var(--sub);font-size:.78rem}
-.find-none button{margin-top:10px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card2);color:var(--ink);font:inherit;font-size:.82rem;cursor:pointer}
-.find-none button:focus-visible{outline:2px solid var(--src);outline-offset:2px}
+.find-none,.shelf-none{margin:12px 10px 0 16px;color:var(--ink);font-size:.88rem}
+.find-none[hidden],.shelf-none[hidden]{display:none}
+.find-none p,.shelf-none p{margin:0 0 4px}.find-none .where,.shelf-none .where{color:var(--sub);font-size:.78rem}
+.find-none button,.shelf-none button{margin-top:10px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card2);color:var(--ink);font:inherit;font-size:.82rem;cursor:pointer}
+.find-none button:focus-visible,.shelf-none button:focus-visible{outline:2px solid var(--src);outline-offset:2px}
 /* 当たった文字の印。デジタル庁のデザインシステムの検索ハイライト（薄い地＋濃い縁）に合わせ、色は標本の琥珀から取る */
 aside mark{background:color-mix(in oklch,var(--bar) 30%,transparent);color:inherit;border-radius:2px;box-shadow:inset 0 -2px 0 color-mix(in oklch,var(--bar) 85%,transparent)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -1093,7 +1189,7 @@ body.collapsed .brand{visibility:hidden}
 }
 /* 一覧は頭の帯より一段暗い地に置く。本体と一覧の境が見分けやすくなる（2026-10-21 ユーザーの指摘「もっと暗い色に」） */
 .side{background:var(--side-bg)}
-:root{--brand-h:172px;}
+:root{--brand-h:214px;}
 /* 折りたたみの中身は、高さと透明度を動かして開閉する（スクリプトが付ける） */
 details.more>.more-body{overflow:hidden}
 /* 折りたたみの三角は自前で描き、開閉に合わせて回す。閉じる動きの間（.closing）は、もう閉じた向きへ戻す */
@@ -1115,8 +1211,11 @@ aside a::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;b
 aside a::before{content:"";position:absolute;left:2px;top:9px;bottom:9px;width:5px;border-radius:3px;background:var(--c,transparent);box-shadow:0 0 8px -1px var(--c,transparent)}
 aside a.none::before{background:none;border:1px dashed var(--line);width:3px}
 aside a:hover,aside a:focus-visible{background:color-mix(in oklch,var(--glass) 5%,transparent)}
+aside a.cur{background:color-mix(in oklch,var(--glass) 9%,transparent)}
 aside .m .chip{border:0;background:none;padding:0;color:var(--sub)}
 aside .m .chip::before{display:none}
+aside .m .chip.stale{color:var(--bar);font-weight:600}
+.topic .stale-note{color:var(--r3);margin:10px 0 0}
 
 /* ホーム: 集計は箱に入れず、木の地に直接置く。見出しの書体と罫線で区切り、棒は太くして色の面積を増やす */
 .home .card{background:none;border:0;box-shadow:none;padding:0;margin:36px 0 44px}
@@ -1440,15 +1539,23 @@ else el=h.length>1&&document.getElementById(decodeURIComponent(h.slice(1)));
 document.querySelectorAll('.topic.on').forEach(function(t){if(t!==el)t.classList.remove('on')});if(el&&el.classList.contains('topic'))el.classList.add('on');
 dv.classList.toggle('on',!!doc);b.classList.toggle('doc',!!doc);
 if(doc)document.querySelector('.dochud').setAttribute('data-href','#t-'+doc.split('/')[0]);
+var curSlug=doc?doc.split('/')[0]:'';
+document.querySelectorAll('aside a.cur').forEach(function(x){x.classList.remove('cur')});
+if(curSlug){var cl=document.querySelector('aside li[data-slug="'+CSS.escape(curSlug)+'"]>a');if(cl)cl.classList.add('cur')}
 // 失敗した文書は、もう一度開いたときに頼み直す
 if(doc){var u=doc+(dwweb?'?embed=1':'');if(u!==cur||dwf)dwgo(u,doc)}}
 b.classList.add('js');show();
 function swap(hash,after){var apply=function(){if(location.hash!==hash){ours=true;location.hash=hash}show();top0();marks();if(after)after();enter()};
 if(RM||!vw.animate){apply();return}if(busy)busy.cancel();
 busy=vw.animate([{opacity:1},{opacity:0}],{duration:110,easing:'ease-in',fill:'forwards'});busy.onfinish=function(){busy.cancel();busy=null;apply()}}
-// スマホで開いた一覧から選んだときは、Discord と同じく中身を差し替えてから本体を戻す
+// スマホで開いた一覧から選んだときは、Discord と同じく中身を差し替えてから本体を戻す。
+// imogui 棚では一覧の項目から直接 insight.html を開き、戻る HUD から元トピックの詳細へ戻せるようにする
 document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[data-href]');if(!a||e.defaultPrevented)return;
-var h=a.hasAttribute('data-doc')?'#doc/'+a.getAttribute('data-doc'):a.getAttribute('data-href');if(h==='#')h='';e.preventDefault();var closing=m.matches&&b.classList.contains('open');
+var h=a.hasAttribute('data-doc')?'#doc/'+a.getAttribute('data-doc'):a.getAttribute('data-href');
+if(!a.hasAttribute('data-doc')&&b.classList.contains('shelf-imogui')&&a.closest('aside')){
+var li=a.closest('li'),sl=li&&li.getAttribute('data-slug');
+if(sl&&li.getAttribute('data-insight')==='1'&&document.querySelector('a[data-doc="'+CSS.escape(sl+'/insight.html')+'"]'))h='#doc/'+sl+'/insight.html'}
+if(h==='#')h='';e.preventDefault();var closing=m.matches&&b.classList.contains('open');
 swap(h,closing?function(){pushed=false;setOpen(false)}:null)});
 // ブラウザは hash の節へのスクロールを後から行うので、hashchange でもう一度先頭へ戻す。
 // 端末の戻る・進むで変わったときも、先頭へ戻して同じ動きで出す
@@ -1462,7 +1569,7 @@ function marks(){document.querySelectorAll('.tablewrap,pre').forEach(function(w)
 marks();addEventListener('resize',marks);addEventListener('hashchange',marks);document.addEventListener('toggle',marks,true);
 function pdown(e){if(!m.matches||e.button>0)return;
 // リンクの上から始めた操作も受ける（開いた一覧の項目の上から閉じられるように）。ドラッグの直後のクリックは下で止める
-if(e.target.closest&&e.target.closest('header .menu,summary,input,.pager,.find,dialog,.inst-bar,.tools'))return;
+if(e.target.closest&&e.target.closest('header .menu,summary,input,.pager,.find,.shelf,dialog,.inst-bar,.tools'))return;
 // 横にスクロールできる表の上で始めた操作は、表のスクロールに譲る
 if(wide(e.target))return;
 var open=b.classList.contains('open');if(!open&&(e.clientX<EDGE||e.clientX>innerWidth-EDGE))return;
@@ -1533,7 +1640,10 @@ an.onfinish=function(){if(dt.classList.contains('closing')){dt.open=false;dt.cla
 // 題名で当たった所は光らせ、読み・用語・人・媒体で当たったら、その文を項目の下に1行添える（NN/g: 途中で当たる候補は、打った文字のほうを強調する）。
 // 1ページの件数は決めず、一覧の高さに収まるまで項目の実際の高さを積んで区切る
 var as=s.querySelector('aside'),ol=as.querySelector('ol'),fi=document.getElementById('find'),fl=fi.parentNode,
-none=as.querySelector('.find-none'),live=document.getElementById('find-n'),pgs=[].slice.call(document.querySelectorAll('.pager'));
+none=as.querySelector('.find-none'),shNone=as.querySelector('.shelf-none'),live=document.getElementById('find-n'),
+pgs=[].slice.call(document.querySelectorAll('.pager')),shBtns=[].slice.call(document.querySelectorAll('.shelf button[data-shelf]')),
+KS='imozuru-shelf',shelf='imozuru';
+try{if(localStorage.getItem(KS)==='imogui')shelf='imogui'}catch(x){}
 // 文字の畳み方。大文字小文字・カタカナとひらがな・全角と半角の英数・欧文のアクセント（é→e・ü→u・ñ→n）を同じにする。元の文を1コード単位ずつ見て1文字を必ず1文字に直す（İ のように小文字化で2文字になるものも1文字にする）ため、当たった位置がそのまま元の文の位置になる
 // アクセントは1文字ずつ NFD に分けて結合アクセント（U+0300〜036F）だけを外す。外した結果が1文字にならないもの（濁点・半濁点つきのかな、ハングルの音節）は元のまま残す
 function fold(v){var s=String(v),o='';for(var i=0;i<s.length;i++){var ch=s.charAt(i),c=s.charCodeAt(i),l,d;
@@ -1572,6 +1682,7 @@ var fh=flat(h);for(j=0;j<al.length;j++){var fk=flat(kv.k+al[j]);if(fk.length>1&&
 var items=[].slice.call(ol.children).map(function(li){var w=[];try{w=JSON.parse(li.getAttribute('data-w')||'[]')}catch(x){}
 var q=li.querySelector('.q'),t=q.textContent,r=li.getAttribute('data-r')||'';
 return {li:li,a:li.querySelector('a'),q:q,t:t,f:fold(t),s:fold(li.getAttribute('data-s')||''),r:r,rf:fold(r),
+slug:li.getAttribute('data-slug')||'',ins:li.getAttribute('data-insight')==='1',
 w:w.map(function(p){return [p[0],p[1],fold(p[1])]})}}),shown=items,pages=[items],pi=0,seq=0,running=[];
 // 題名を、当たった範囲に印（mark）を付けて組み直す
 function mark(el,txt,rs){el.textContent='';rs.sort(function(x,y){return x[0]-y[0]});var at=0;rs.forEach(function(r){if(r[0]<at)return;
@@ -1583,15 +1694,18 @@ if(!el){el=document.createElement('span');el.className='hit';it.a.appendChild(el
 var txt=h[1],at=h[2],len=h[3];if(at>16){txt='…'+txt.slice(at-8);at=9}
 el.textContent='';var k=document.createElement('b');k.textContent=h[0];el.appendChild(k);var body=document.createElement('span');el.appendChild(body);
 mark(body,txt,at>=0&&len?[[at,len]]:[])}
-function filter(){var q=fold(fi.value.normalize('NFKC')).split(' ').filter(Boolean);shown=[];
-items.forEach(function(it){var hit=null,rs=[],ok=q.every(function(k){var kv=kana(k),m=find(it.f,k,kv);if(m){if(m[0]>=0)rs.push(m);return true}
+function filter(){var q=fold(fi.value.normalize('NFKC')).split(' ').filter(Boolean),imogui=shelf==='imogui';shown=[];
+items.forEach(function(it){if(imogui&&!it.ins){mark(it.q,it.t,[]);setHit(it,null);return}
+var hit=null,rs=[],ok=q.every(function(k){var kv=kana(k),m=find(it.f,k,kv);if(m){if(m[0]>=0)rs.push(m);return true}
 if(find(it.s,k,kv))return true;
 m=find(it.rf,k,kv);if(m){if(!hit)hit=['読み',it.r,m[0],m[1]];return true}
 for(var i=0;i<it.w.length;i++){m=find(it.w[i][2],k,kv);if(m){if(!hit)hit=[it.w[i][0],it.w[i][1],m[0],m[1]];return true}}return false});
 // 題名は1行で切れるので、後ろのほうで当たった印は見えない。そのときは当たった前後を下の1行に出す
 if(ok&&!hit&&rs.length){rs.sort(function(x,y){return x[0]-y[0]});if(rs[0][0]>16)hit=['題名',it.t,rs[0][0],rs[0][1]]}
 mark(it.q,it.t,ok?rs:[]);setHit(it,ok&&hit);if(ok)shown.push(it)});
-none.hidden=shown.length>0;none.querySelector('.nq').textContent=fi.value;live.textContent=q.length?shown.length+'件':'';fl.classList.toggle('has',fi.value!=='')}
+var emptyShelf=imogui&&q.length===0&&shown.length===0;
+if(shNone)shNone.hidden=!emptyShelf;
+none.hidden=emptyShelf||shown.length>0;none.querySelector('.nq').textContent=fi.value;live.textContent=q.length?shown.length+'件':'';fl.classList.toggle('has',fi.value!=='')}
 function room(){var cs=getComputedStyle(as);return as.clientHeight-parseFloat(cs.paddingTop)-parseFloat(cs.paddingBottom)}
 // 区切り直す。keep に渡した項目が載るページを開く。畳んだ一覧（幅がほぼ0）は測れないので、開いたときに測り直す
 function paginate(keep){if(as.clientWidth<120)return;var H=room(),hide={};stop();
@@ -1627,6 +1741,14 @@ fi.addEventListener('input',refilter);fi.addEventListener('compositionend',refil
 fi.addEventListener('keydown',function(e){if(e.isComposing||e.keyCode===229)return;
 if(e.key==='Enter'&&shown.length){e.preventDefault();fi.blur();shown[0].a.click()}
 else if(e.key==='Escape'&&fi.value){fi.value='';refilter()}});
+function syncShelfUI(){var imogui=shelf==='imogui';b.classList.toggle('shelf-imogui',imogui);
+shBtns.forEach(function(bt){bt.setAttribute('aria-pressed',String(bt.getAttribute('data-shelf')===shelf))});
+fi.placeholder=imogui?'洞察レポートを検索':'トピック・用語・人・媒体'}
+function setShelf(next,announce){shelf=next==='imogui'?'imogui':'imozuru';try{localStorage.setItem(KS,shelf)}catch(x){}
+syncShelfUI();refilter();if(announce)live.textContent=shelf+' を表示（'+shown.length+'件）'}
+shBtns.forEach(function(bt){bt.addEventListener('click',function(){var to=bt.getAttribute('data-shelf');if(to!==shelf)setShelf(to,true)})});
+if(shNone)shNone.querySelector('button').addEventListener('click',function(){setShelf('imozuru',true);
+var z=document.querySelector('.shelf button[data-shelf="imozuru"]');if(z)z.focus()});
 function clearFind(){fi.value='';refilter();fi.focus()}
 fl.querySelector('.clear').addEventListener('click',clearFind);none.querySelector('button').addEventListener('click',clearFind);
 pgs.forEach(function(p){var n=p.querySelector('.pg-n');
@@ -1644,12 +1766,13 @@ wacc+=e.deltaY;if(Math.abs(wacc)<40)return;var d=wacc>0?1:-1;wacc=0;wat=e.timeSt
 var sw=null;as.addEventListener('touchstart',function(e){sw=e.touches.length===1?{x:e.touches[0].clientX,y:e.touches[0].clientY}:null},{passive:true});
 as.addEventListener('touchend',function(e){if(!sw||!m.matches)return;var c=e.changedTouches[0],dx=c.clientX-sw.x,dy=c.clientY-sw.y;sw=null;
 if(Math.abs(dy)>48&&Math.abs(dy)>1.5*Math.abs(dx)){var d=dy<0?1:-1;go(pi+d,d)}});
-function current(){var h=location.hash;for(var i=0;i<shown.length;i++)if(shown[i].a.getAttribute('data-href')===h)return shown[i];return null}
+function current(){var h=location.hash,slug=h.indexOf('#doc/')===0?decodeURIComponent(h.slice(5)).split('/')[0]:'';
+for(var i=0;i<shown.length;i++)if(shown[i].a.getAttribute('data-href')===h||(slug&&shown[i].slug===slug))return shown[i];return null}
 // 選んでいる調査が今のページに無いとき（直接 #t-… で開いた・戻るで戻った）は、それが載るページへ移る
 function follow(){var c=current();if(!c||pages[pi].indexOf(c)>=0)return;for(var i=0;i<pages.length;i++)if(pages[i].indexOf(c)>=0){go(i,i>pi?1:-1);return}}
 addEventListener('hashchange',follow);
 // 一覧の高さが変わったら（画面の回転・PC の窓の大きさ・畳んだ一覧を開いた）区切り直す。今のページの先頭の項目を保つ
-filter();paginate(current());
+syncShelfUI();filter();paginate(current());
 if(window.ResizeObserver)new ResizeObserver(function(){var k=current()||(pages[pi]||[])[0];paginate(k)}).observe(as);
 if(document.fonts&&document.fonts.ready)document.fonts.ready.then(function(){paginate(current()||(pages[pi]||[])[0])});
 })();""".replace("@@DOC_STATES@@", json.dumps(DOC_STATES, ensure_ascii=False))
@@ -1863,10 +1986,15 @@ def topic_html(t: dict) -> str:
            f'<p class="note">{esc(t["slug"])}</p>',
            '<div class="card"><dl class="facts">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in facts) + "</dl></div>"]
     if t["docs"]:
+        stale_html = ""
+        if t.get("insight_stale"):
+            stale_html = (f'<p class="note stale-note">洞察レポート生成後に原文が更新されています（{esc(stale_label(t))}・'
+                          f'生成時 {t["insight_snap_count"]} 本 → 現在 {t["insight_cur_count"]} 本）。'
+                          '反映するには imogui で再生成してください。</p>')
         out.append('<div class="card"><h3>文書</h3><div class="docs">'
                    # data-doc があれば、スクリプトがダッシュボードの本体の枠に開く。動かないときは href の別ページで開く
                    + "".join(f'<a href="{esc(t["slug"])}/{esc(name)}" data-doc="{esc(t["slug"])}/{esc(name)}">{esc(label)}</a>'
-                             for name, label in t["docs"]) + "</div></div>")
+                             for name, label in t["docs"]) + f"</div>{stale_html}</div>")
     if t["claims"]:
         out.append('<div class="card"><h3>調査の論点</h3><ul class="claims">'
                    + "".join(f"<li>{status_chip(s)}<span>{esc(c)}</span></li>" for c, s in t["claims"]) + "</ul></div>")
@@ -2055,12 +2183,14 @@ def home_html(topics: list[dict]) -> str:
     # 調査と原文の総数は、ホームの最初の札に大きく置く（2026-10-22 ユーザーの指摘「ダッシュボード上の最初の大きな要素にする」）。
     # 前は頭の帯の小さな文字だった
     total_sources = sum(t["sources"] for t in topics)
+    insight_count = sum(1 for t in topics if t.get("has_insight"))
     out = ['<section class="home">',
            # 札の頭に画面の名前を置く。ロゴは一覧の上にしかなく、スマホでは一覧を開くまで何の画面か分からない
            # （2026-10-22 ユーザーの指摘「この画面が何であるかを知らせるため」）
            '<div class="card tally"><h1 class="plate-name"><span lang="en">imozuru</span> 調査記録</h1>'
            f'<dl><div><dt>トピック</dt><dd><b>{len(topics)}</b>件</dd></div>'
-           f'<div><dt>原文</dt><dd><b>{total_sources}</b>本</dd></div></dl></div>',
+           f'<div><dt>原文</dt><dd><b>{total_sources}</b>本</dd></div>'
+           f'<div><dt>洞察</dt><dd><b>{insight_count}</b>件</dd></div></dl></div>',
            '<div class="card"><h3>終了理由</h3>',
            bars(reasons, head="分類", unit="件", colors=REASON_COLOR), "</div>",
            '<div class="card"><h3>取得元</h3>',
@@ -2093,6 +2223,9 @@ FIND_HTML = ('<label class="find"><svg class="lens" viewBox="0 0 24 24" width="1
 # （NN/g 2014「Clearly explain that there are no matching results」・ビービット 2007「次にどういうアクションを取ればよいか」）
 FIND_NONE = ('<div class="find-none" hidden><p>「<b class="nq"></b>」に当てはまるトピックはない</p>'
              '<p class="where">題名・疑問・読み・用語・人・媒体から探した</p><button type="button">検索語を消す</button></div>')
+
+SHELF_NONE = ('<div class="shelf-none" hidden><p>まだ洞察レポート（imogui）はない</p>'
+              '<p class="where">調査フォルダで imogui を実行するとここへ並ぶ</p><button type="button">imozuru の一覧へ戻る</button></div>')
 
 
 def pager_html(kind: str) -> str:
@@ -2159,12 +2292,21 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
         logo = '<span class="ttl">imozuru</span>'  # 公開版の外で動かしたときなど、ロゴが無ければ文字で出す
     # 検索の索引は項目ごとの属性に持たせる。data-s は題名の側（問い・slug・日付・理由・媒体のホスト）、
     # data-w は map.md の用語・人・媒体の箇条（当たったときに項目の下へ何で当たったかを出す）。map.md の文は他人が書いたものなので必ず esc を通す
+    insight_count = sum(1 for t in topics if t.get("has_insight"))
+    shelf_html = ('<div class="shelf" role="group" aria-label="表示する棚の切り替え">'
+                  f'<button type="button" data-shelf="imozuru" aria-pressed="true"><span lang="en">imozuru</span><b>{len(topics)}</b></button>'
+                  f'<button type="button" data-shelf="imogui" aria-pressed="false"><span lang="en">imogui</span><b>{insight_count}</b></button></div>')
     items = "".join(
-        f'<li data-s="{esc(" ".join([t["slug"], title_of(t), t["question"], t["date"], t["reason_class"], *sorted(set(t["hosts"]))]))}" '
+        f'<li data-slug="{esc(t["slug"])}"'
+        + (' data-insight="1"' if t.get("has_insight") else "")
+        + (' data-stale="1"' if t.get("insight_stale") else "")
+        + f' data-s="{esc(" ".join([t["slug"], title_of(t), t["question"], t["date"], t["reason_class"], *sorted(set(t["hosts"]))]))}" '
         f'data-w="{esc(json.dumps(t.get("words", []), ensure_ascii=False))}" data-r="{esc(t.get("reading", ""))}">'
         f'<a class="{reason_cls(t)}" href="#t-{esc(t["slug"])}"><span class="q">{esc(title_of(t))}</span>'
         f'<span class="m">{esc(t["date"] or "日付なし")}<span class="chip {reason_cls(t)}">'
-        f'{esc(t["reason_class"])}</span></span></a></li>' for t in topics)
+        f'{esc(t["reason_class"])}</span>'
+        + (f'<span class="chip stale">{esc(stale_label(t))}</span>' if t.get("insight_stale") else "")
+        + '</span></a></li>' for t in topics)
     # 選んでいる調査を一覧で示す。開いている札（スクリプトが動くときは印 .on、動かないときは :target）を :has() で一覧へ伝える
     current = "".join(f'body:not(.js) .layout:has(#t-{t["slug"]}:target) aside a[href="#t-{t["slug"]}"],'
                       f'body.js .layout:has(#t-{t["slug"]}.on) aside a[data-href="#t-{t["slug"]}"]'
@@ -2182,8 +2324,8 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
             f'<button class="imz-hud docprint" type="button" aria-label="この文書を PDF で保存（印刷）">{PRINT_ICON}</button>', PTR_ICON,
             '<div class="layout">',
             # ロゴの帯と一覧は .side-in で包む。スマホで開閉するとき、中身を1つの塊として奥へ下げ・手前へ出す
-            f'<div class="side" id="side"><div class="side-in"><div class="brand"><a class="home-link" href="#" aria-label="ホームへ">{logo}</a>{FIND_HTML}</div>'
-            f'<aside><ol>{items}</ol>{FIND_NONE}<p class="sr" id="find-n" aria-live="polite"></p></aside></div>'
+            f'<div class="side" id="side"><div class="side-in"><div class="brand"><a class="home-link" href="#" aria-label="ホームへ">{logo}</a>{shelf_html}{FIND_HTML}</div>'
+            f'<aside><ol>{items}</ol>{FIND_NONE}{SHELF_NONE}<p class="sr" id="find-n" aria-live="polite"></p></aside></div>'
             f'{pager_html("pc")}<button class="grip" type="button" aria-label="サイドバーを開く・閉じる（ドラッグでも動く）"></button></div>',
             '<button class="shade" type="button" aria-label="サイドバーを閉じる" tabindex="-1"></button><div class="frame" aria-hidden="true"></div>',
             '<main><div class="view">', home_html(topics), *[topic_html(t) for t in topics],

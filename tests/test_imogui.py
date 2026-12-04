@@ -1411,6 +1411,52 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("os.replace", src)
         self.assertIn("mkstemp", src)
 
+    def test_sources_snapshot_meta_and_stats_track_changes_and_ignore_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            topic = base_dir / "snap-topic"
+            (topic / "sources").mkdir(parents=True)
+            (topic / "sources" / "a.md").write_text(SOURCE_A, encoding="utf-8")
+            # 同じ語幹の .pdf と .md は 1 本と数える（dashboard.py の count_sources と一致）
+            (topic / "sources" / "a.pdf").write_bytes(b"%PDF-1.4\n")
+            (topic / "sources" / "b.txt").write_text(SOURCE_B, encoding="utf-8")
+            (topic / "sources" / ".hidden").write_text("ignore\n", encoding="utf-8")
+            outside = base_dir / "outside.txt"
+            outside.write_text("secret\n", encoding="utf-8")
+            try:
+                (topic / "sources" / "escape.md").symlink_to(outside)
+            except OSError:
+                pass
+            snap1 = imogui.sources_snapshot(topic / "sources")
+            self.assertRegex(snap1, r"^v1:2:[0-9a-f]{16}$")
+
+            # 外向き symlink 先を変えてもスナップショットは変わらない
+            outside.write_text("changed secret\n", encoding="utf-8")
+            self.assertEqual(imogui.sources_snapshot(topic / "sources"), snap1)
+
+            # build の stats と insight.html の meta が一致する
+            (topic / "synthesis.json").write_text(json.dumps(base(), ensure_ascii=False), encoding="utf-8")
+            rc, out, err = Cli.run("build", str(topic), "--json")
+            self.assertEqual(rc, 0, out + err)
+            payload = json.loads(out)
+            self.assertEqual(payload["stats"]["sources_snapshot"], snap1)
+            html_text = (topic / "insight.html").read_text(encoding="utf-8")
+            m = re.search(r'<meta name="imogui-sources-snapshot" content="([^"]+)">', html_text)
+            self.assertIsNotNone(m)
+            self.assertEqual(m.group(1), snap1)
+
+            # 原文を 1 本追加すると本数とハッシュが変わる
+            (topic / "sources" / "c.md").write_text("gamma\n", encoding="utf-8")
+            snap2 = imogui.sources_snapshot(topic / "sources")
+            self.assertTrue(snap2.startswith("v1:3:"))
+            self.assertNotEqual(snap2, snap1)
+
+            # 本数が同じまま中身を変えるとハッシュだけ変わる
+            (topic / "sources" / "c.md").write_text("gamma edited\n", encoding="utf-8")
+            snap3 = imogui.sources_snapshot(topic / "sources")
+            self.assertTrue(snap3.startswith("v1:3:"))
+            self.assertNotEqual(snap3, snap2)
+
     def test_no_personal_names_or_private_paths(self):
         banned = ["ca" + "che08", "かし" + "ぇ", "モ" + "ネ", "." + "claude", "/home/"]
         docs = [ROOT / "skills/imogui/SKILL.md", *sorted((ROOT / "skills/imogui/references").glob("*.md"))]

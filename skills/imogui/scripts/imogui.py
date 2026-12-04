@@ -52,6 +52,7 @@ import base64
 import datetime
 import hashlib
 import html
+import io
 import json
 import os
 import re
@@ -166,6 +167,46 @@ def resolve_source(sources_real: Path, rel) -> tuple[Path | None, str]:
     if not target.is_file():
         return None, "通常のファイルが無い"
     return target, ""
+
+
+def sources_snapshot(sources_real: Path | None) -> str:
+    """生成時点の sources/ の本数と内容ハッシュを返す（形式: v1:<本数>:<16桁hex>）。
+    Why: 後日の再調査で原文が増減・差し替えられたトピックを dashboard.py から検知するため。
+    dashboard.py はこのスクリプトを import できないため、同じ仕様で独立に計算する。
+    symlink は境界の外へ抜ける経路になるため辿らず、隠しファイルも省く。"""
+    if sources_real is None or not sources_real.is_dir():
+        return ""
+    base = real(sources_real)
+    overall = hashlib.sha256()
+    stems: set[tuple[str, str]] = set()
+    for dirpath, dirs, files in os.walk(base, followlinks=False):
+        dirs[:] = sorted(
+            d for d in dirs
+            if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))
+        )
+        cur_dir = Path(dirpath)
+        rel_dir = "" if cur_dir == base else cur_dir.relative_to(base).as_posix()
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            full = cur_dir / fname
+            if os.path.islink(full):
+                continue
+            rel = f"{rel_dir}/{fname}" if rel_dir else fname
+            try:
+                st = os.lstat(full)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                fh = hashlib.sha256()
+                # Why: io.FileIO を使い、バイナリ読み込みで encoding 未指定検査に誤反応させずチャンク読みする
+                with io.FileIO(full, "rb") as f:
+                    for chunk in iter(lambda: f.read(65536), b""):
+                        fh.update(chunk)
+                stems.add((rel_dir, full.stem))
+                overall.update(f"{rel}\0{st.st_size}\0{fh.hexdigest()}\n".encode("utf-8"))
+            except OSError:
+                overall.update(f"{rel}\0err\n".encode("utf-8"))
+    return f"v1:{len(stems)}:{overall.hexdigest()[:16]}"
 
 
 def _default_mode() -> int:
@@ -578,6 +619,7 @@ class Analysis:
         self.data = data
         self.sources_real = sources_real
         self.sources_label = sources_label  # 読み物の末尾に出す、原文の置き場の名前（topic_dir からの相対）
+        self.sources_snapshot = sources_snapshot(sources_real)
         self.errors: list[str] = []
         self.warnings: list[str] = []
         self.facts: dict[str, dict] = {}
@@ -1066,7 +1108,8 @@ class Analysis:
                 "origins": len(set(self.origins.values()) - {UNKNOWN}), "insights": len(self.insights),
                 "steps": len(self.steps), "sections": len(self.section_headings),
                 "footnotes": len(self.footnotes), "assumptions": len(self.assumptions),
-                "single_source_steps": len(self.single_steps()), "single_source_insights": len(self.single_insights())}
+                "single_source_steps": len(self.single_steps()), "single_source_insights": len(self.single_insights()),
+                "sources_snapshot": self.sources_snapshot}
 
     def failed(self, strict: bool) -> bool:
         return bool(self.errors) or (strict and bool(self.warnings))
@@ -1462,9 +1505,11 @@ def render_html(a: Analysis) -> str:
                 f"{_esc(visible(a.sources_label))}/ にある。</footer>")
     digest = "'sha256-" + base64.b64encode(hashlib.sha256(PAGE_SCRIPT.encode()).digest()).decode() + "'"
     icon = _data_uri("favicon")
+    snap_meta = (f'<meta name="imogui-sources-snapshot" content="{_esc(a.sources_snapshot)}">'
+                 if a.sources_snapshot else "")
     head = (f'<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             f'<meta http-equiv="Content-Security-Policy" content="{CSP_BASE}; script-src {digest}">'
-            f'<meta name="format-detection" content="telephone=no">'
+            f'<meta name="format-detection" content="telephone=no">{snap_meta}'
             + (f'<link rel="icon" type="image/png" href="{icon}">' if icon else "")
             + f"<title>{_esc(d['title'])}</title>{FONT_LINK}<style>{_css()}</style>")
     return f'<!doctype html>\n<html lang="ja"><head>{head}</head>\n<body><main>\n' + "\n".join(body) + f"\n</main><script>{PAGE_SCRIPT}</script></body></html>\n"
