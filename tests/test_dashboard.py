@@ -698,6 +698,57 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("<h1>視覚表現の共通原理</h1>", served_md)
         self.assertEqual(self.request("/insights/visual-core/synthesis.json?k=kk")[0], 404)
 
+    def test_imogui_knowledge_map_data_escaping_links_and_empty_shelf(self):
+        # 1) shelf.json が無い空の状態でも壊れず、全トピックが未分類の束へ収まる
+        topics0 = dash.collect(self.root, [])
+        data0 = dash.build_map_data(topics0, {}, [])
+        self.assertEqual(data0["totalCats"], 0)
+        self.assertEqual(data0["totalTopics"], len(topics0))
+        self.assertEqual([c["id"] for c in data0["root"]["children"]], ["__unassigned__"])
+
+        # 2) 多重所属・親子・XSS 危険文字（</script>）を含むカテゴリで安全に構築される
+        t2 = self.root / "logo-topic"
+        (t2 / "sources").mkdir(parents=True)
+        (t2 / "sources" / "l1.md").write_text("src\n", encoding="utf-8")
+        (t2 / "map.md").write_text("# map: logo-topic\n\n題: ロゴ</script><img onerror=1>\n", encoding="utf-8")
+        t3 = self.root / "free-topic"
+        (t3 / "sources").mkdir(parents=True)
+        (t3 / "map.md").write_text("# map: free-topic\n\n題: 未分類の調べもの\n", encoding="utf-8")
+
+        (self.root / "shelf.json").write_text(json.dumps({
+            "schema_version": 1,
+            "categories": {
+                "creative": {"name": "創作", "parent": None, "summary": "大枠", "topics": [], "insights": []},
+                "art": {"name": "絵", "parent": "creative", "summary": "絵</script>", "topics": ["new-topic", "logo-topic"], "insights": []},
+                "logo": {"name": "ロゴ", "parent": "creative", "summary": "文字", "topics": ["logo-topic"], "insights": []},
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+
+        topics = dash.collect(self.root, [])
+        cats = dash.load_shelf(self.root)
+        data = dash.build_map_data(topics, cats, [])
+        self.assertEqual(data["totalCats"], 3)
+        # 多重所属の logo-topic を二重計上せず総トピック数は実数と一致する
+        self.assertEqual(data["totalTopics"], len(topics))
+        creative = next(c for c in data["root"]["children"] if c["id"] == "creative")
+        by_id = {c["id"]: c for c in creative["children"]}
+        self.assertIn("logo", by_id["art"]["links"])
+        self.assertIn("art", by_id["logo"]["links"])
+        unassigned = next(c for c in data["root"]["children"] if c["id"] == "__unassigned__")
+        # setUp の empty-topic と追加した free-topic の 2 件が未分類に入る
+        self.assertEqual(unassigned["count"], 2)
+
+        page = dash.render(topics, self.root)
+        self.assertIn('id="imogui-map"', page)
+        self.assertIn('data-map="', page)
+        # </script> や生 HTML が data-map 属性から脱出しない
+        import html as _html
+        attr_val = page.split('data-map="', 1)[1].split('"', 1)[0]
+        self.assertNotIn("<script", attr_val)
+        self.assertNotIn("</script>", attr_val)
+        parsed = json.loads(_html.unescape(attr_val))
+        self.assertEqual(parsed["totalCats"], 3)
+
 
 class PrintExpansionTests(unittest.TestCase):
     """印刷の展開: 洞察レポートの注の引用（ol.notes>li>details）も開く。私用の調査パスはコードに残さない。"""

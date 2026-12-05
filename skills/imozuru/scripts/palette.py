@@ -49,7 +49,9 @@ SWATCH = {
 DASH = {
     "paper": "walnut-4", "paper2": "walnut-2", "card": "walnut-5", "card2": "walnut-7", "line": "walnut-8",
     "lamp": "walnut-6", "side-bg": "walnut-1", "ink": "ivory-3", "sub": "ivory-6",
-    "ivory": "ivory-2", "ivory-ink": "sumi-2", "ivory-sub": "sumi-3", "ivory-line": "ivory-5",
+    "ivory": "ivory-2", "ivory-hi": "ivory-1", "ivory-warm": "ivory-4",
+    "ivory-ink": "sumi-2", "sumi": "sumi-1", "ivory-sub": "sumi-3", "ivory-line": "ivory-5",
+    "amber-dark": "amber-dark",
     "umbra": "umbra", "glass": "glass", "cork": "cork", "brass": "brass", "brass-dark": "brass-dark", "beni": "beni",
 }
 

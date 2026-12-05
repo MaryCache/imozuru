@@ -1004,9 +1004,72 @@ CORK_CSS = f"""
 html{{background:var(--cork)}}
 body,main{{background-color:var(--cork);background-image:{texture_url("cork")};background-size:240px 240px;background-repeat:repeat}}
 /* 台紙の中は象牙の上の文字の色に切り替え、標本の色も台紙用の濃い組（p-）にする */
-.topic,.home .card{{--ink:var(--ivory-ink);--sub:var(--ivory-sub);--line:var(--ivory-line);
+.topic,.home .card,.home-map .card{{--ink:var(--ivory-ink);--sub:var(--ivory-sub);--line:var(--ivory-line);
 --r1:var(--p-r1);--r2:var(--p-r2);--r3:var(--p-r3);--r4:var(--p-r4);--bar:var(--p-bar);--src:var(--p-src)}}
-.home .card{{margin:0 0 28px;padding:24px 28px 18px}}
+.home .card,.home-map .card{{margin:0 0 28px;padding:24px 28px 18px}}
+/* imogui 棚のホーム（知識の地図）。imogui 棚を選んでいるときだけ 3 グラフの代わりに表示する */
+.home-map{{display:none}}
+body.shelf-imogui .home{{display:none}}
+body.shelf-imogui .home-map{{display:block}}
+body.js main:has(.topic.on) .home-map,body.js main:has(.docview.on) .home-map,main:has(.topic:target) .home-map{{display:none}}
+.home-map .card{{--c:var(--brass)}}
+.map-head{{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--ivory-line);margin-bottom:8px}}
+.map-crumbs{{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0}}
+.map-crumbs button{{border:0;background:none;padding:4px 0;min-height:28px;cursor:pointer;font-family:var(--head);font-size:14px;color:var(--ivory-sub);letter-spacing:.04em}}
+.map-crumbs button:hover{{color:var(--sumi);text-decoration:underline;text-underline-offset:3px}}
+.map-crumbs button[aria-current="location"]{{font-size:17px;font-weight:700;color:var(--sumi);cursor:default;text-decoration:none}}
+.map-crumbs button:focus-visible{{outline:2px solid var(--p-src);outline-offset:2px}}
+.map-crumbs .sep{{color:var(--ivory-sub);font-family:var(--latin)}}
+.map-stats{{display:flex;gap:14px;flex-wrap:wrap;align-items:baseline;font-size:13px;color:var(--ivory-sub)}}
+.map-stats b{{font-family:var(--latin);font-size:20px;font-weight:500;color:var(--sumi);font-variant-numeric:lining-nums tabular-nums;margin:0 2px 0 4px}}
+.map-stats .accent-n{{color:var(--amber-dark)}}
+.map-subbar{{display:flex;justify-content:space-between;align-items:center;gap:8px 14px;flex-wrap:wrap;margin:0 0 10px;font-size:13px;color:var(--ivory-ink)}}
+.map-legend-items{{display:flex;gap:12px;flex-wrap:wrap;color:var(--ivory-sub)}}
+.map-legend-items span{{display:inline-flex;align-items:center;gap:5px}}
+.map-stage{{position:relative;width:100%;height:410px;background:color-mix(in oklch,var(--ivory-hi) 62%,var(--ivory));border:1px solid var(--ivory-line);border-radius:2px;overflow:hidden}}
+svg.imogui-svg{{display:block;width:100%;height:100%;user-select:none}}
+.map-hover{{position:absolute;pointer-events:none;z-index:5;padding:4px 10px;border-radius:2px;background:var(--side-bg);color:var(--ivory-hi);
+ font-family:var(--head);font-size:13px;letter-spacing:.04em;white-space:nowrap;
+ box-shadow:0 4px 12px -4px {palette.mix("umbra", 70)};transform:translate(-50%,-100%)}}
+.map-hover[hidden]{{display:none}}
+.map-hover span{{font-family:var(--latin);font-size:13.5px;margin-left:6px;color:var(--ivory-line);font-variant-numeric:lining-nums tabular-nums}}
+.map-reset{{position:absolute;right:10px;bottom:8px;min-height:30px;border:1px solid var(--ivory-line);background:var(--ivory-hi);color:var(--sumi);padding:3px 10px;border-radius:2px;cursor:pointer;font-family:var(--head);font-size:12.5px;letter-spacing:.04em}}
+.map-reset:hover{{border-color:var(--sumi)}}
+.map-reset[hidden]{{display:none}}
+.map-reset:focus-visible{{outline:2px solid var(--p-src);outline-offset:2px}}
+.map-dot{{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}}
+.map-dot.accent{{background:var(--amber-dark)}}
+.map-dot.rel{{background:var(--p-src)}}
+.map-dot.dashed{{width:9px;height:9px;background:var(--ivory);border:1.5px dashed var(--ivory-sub)}}
+.map-detail-head{{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--ivory-line)}}
+.map-detail-head h2{{margin:0;font-family:var(--head);font-size:18px;font-weight:700;color:var(--sumi)}}
+.map-detail-meta{{font-family:var(--latin);font-size:15.5px;color:var(--ivory-sub);font-variant-numeric:lining-nums tabular-nums}}
+.map-detail-desc{{margin:10px 0 12px;font-size:14.5px;color:var(--ivory-ink);max-width:64ch;line-height:1.7}}
+.map-lifted-list{{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-bottom:12px}}
+.map-lifted-list[hidden]{{display:none}}
+.map-lifted-btn{{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;width:100%;text-align:left;padding:9px 12px;
+ background:var(--ivory-hi);border:1px solid color-mix(in oklch,var(--amber-dark) 55%,var(--ivory-line));border-radius:2px;cursor:pointer;font:inherit;color:var(--sumi);transition:background .15s,border-color .15s}}
+.map-lifted-btn:hover{{background:color-mix(in oklch,var(--ivory-warm) 55%,var(--ivory-hi));border-color:var(--amber-dark)}}
+.map-lifted-btn:focus-visible{{outline:2px solid var(--p-src);outline-offset:2px}}
+.map-lifted-k{{font-family:var(--head);font-size:12.5px;color:var(--amber-dark);letter-spacing:.06em;margin-right:8px}}
+.map-lifted-t{{font-family:var(--head);font-size:15px;font-weight:700;color:var(--sumi)}}
+.map-lifted-m{{font-size:13px;color:var(--ivory-sub)}}
+.map-children{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 18px;list-style:none;margin:0 0 14px;padding:0;border-top:1px solid var(--ivory-line)}}
+.map-children[hidden]{{display:none}}
+.map-children li{{border-bottom:1px solid color-mix(in oklch,var(--ivory-line) 75%,transparent);min-width:0}}
+.map-children button{{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;min-height:38px;text-align:left;background:none;border:0;padding:6px 2px;font-family:var(--serif);font-size:14.5px;color:var(--sumi);cursor:pointer}}
+.map-children button:hover{{color:var(--amber-dark)}}
+.map-children button:focus-visible{{outline:2px solid var(--p-src);outline-offset:-2px}}
+.map-children .nm{{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.map-children .nm span{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.map-children .cnt{{font-family:var(--latin);font-size:15px;color:var(--ivory-sub);font-variant-numeric:lining-nums tabular-nums;flex:none}}
+.map-detail-act{{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}}
+.home-map .btn.pri{{border-radius:3px;min-height:38px;padding:0 16px;background:var(--ivory-ink);border-color:var(--ivory-ink);color:var(--ivory-hi)}}
+.home-map .btn.pri:hover{{background:var(--sumi);border-color:var(--sumi)}}
+.home-map .btn.pri:focus-visible{{outline:2px solid var(--p-src);outline-offset:2px}}
+.map-detail-foot{{font-size:13px;color:var(--ivory-sub)}}
+@media (max-width:760px){{.home-map .card{{padding:30px 14px 14px}}.map-stage{{height:340px}}.map-children{{grid-template-columns:minmax(0,1fr)}}.map-children button{{min-height:44px;font-size:14px}}.map-crumbs button{{min-height:36px}}}}
+@media (prefers-reduced-motion:reduce){{.map-lifted-btn{{transition:none}}}}
 .home .card>h3{{margin-top:0}}
 .home .card summary{{color:var(--ivory-sub)}}
 /* 総数の札。数字は欧文の EB Garamond で大きく、見出しと単位は小さく添える。2つの数は縦の線で分ける */
@@ -1455,16 +1518,16 @@ thead th{border-bottom-color:var(--line)}
    紙の繊維は SVG のノイズを一度だけ絵にして敷く（スクロールのたびに計算させない）。
    紙は板に貼り付いているので、大きくぼけた落ち影は付けない。前は板から浮いて見えた（2026-10-22 ユーザーの指摘「コルクにたいしてカードが浮いて影ついてるの意味わかんない」）。
    影は、紙の縁が板に触れる所の細い影と、下の両角が少し反った所の影（::after）だけにする */
-.topic,.home .card{position:relative;background-color:var(--ivory);color:var(--ivory-ink);border-radius:3px;padding:30px 30px 24px;margin-top:8px;
+.topic,.home .card,.home-map .card{position:relative;background-color:var(--ivory);color:var(--ivory-ink);border-radius:3px;padding:30px 30px 24px;margin-top:8px;
 background-image:@@PAPER@@;
 box-shadow:0 1px 0 color-mix(in oklch,var(--glass) 50%,transparent) inset,0 0 0 1px color-mix(in oklch,var(--umbra) 16%,transparent),0 1px 2px color-mix(in oklch,var(--umbra) 45%,transparent)}
 /* ピンは上の真ん中に1本。頭は紙の内側に刺さっている位置に置き、右下へ小さな影を落とす。詳細は区切った理由の色、ホームの札は真鍮 */
-.home .card{--c:var(--brass)}
-.topic::before,.home .card::before{content:"";position:absolute;top:8px;left:50%;width:16px;height:16px;margin-left:-8px;border-radius:50%;z-index:1;
+.home .card,.home-map .card{--c:var(--brass)}
+.topic::before,.home .card::before,.home-map .card::before{content:"";position:absolute;top:8px;left:50%;width:16px;height:16px;margin-left:-8px;border-radius:50%;z-index:1;
 background:radial-gradient(circle at 35% 30%,color-mix(in oklch,var(--glass) 80%,transparent),var(--c,var(--ivory-sub)) 45%,var(--paper2) 100%);
 box-shadow:1px 2px 2px color-mix(in oklch,var(--umbra) 55%,transparent)}
 /* 下の両角が板から少し反った影。札のすぐ下に、左右の端だけ濃く、内側へ向けて消える細い帯を置く */
-.topic::after,.home .card::after{content:"";position:absolute;left:3px;right:3px;top:100%;height:9px;pointer-events:none;
+.topic::after,.home .card::after,.home-map .card::after{content:"";position:absolute;left:3px;right:3px;top:100%;height:9px;pointer-events:none;
 background:radial-gradient(farthest-side at 0 0,color-mix(in oklch,var(--umbra) 50%,transparent),transparent) left top/44px 9px no-repeat,
 radial-gradient(farthest-side at 100% 0,color-mix(in oklch,var(--umbra) 50%,transparent),transparent) right top/44px 9px no-repeat}
 .topic h2,.topic a{color:var(--ivory-ink)}
@@ -1966,8 +2029,14 @@ function syncShelfUI(){var imogui=shelf==='imogui';b.classList.toggle('shelf-imo
 shBtns.forEach(function(bt){bt.setAttribute('aria-pressed',String(bt.getAttribute('data-shelf')===shelf))});
 fi.placeholder=imogui?'洞察レポートを検索':'トピック・用語・人・媒体'}
 function setShelf(next,announce){shelf=next==='imogui'?'imogui':'imozuru';try{localStorage.setItem(KS,shelf)}catch(x){}
-syncShelfUI();refilter();if(announce)live.textContent=shelf+' を表示（'+shown.length+'件）'}
+syncShelfUI();refilter();if(shelf==='imogui'&&location.hash.indexOf('#t-')===0)swap('');
+if(announce)live.textContent=shelf+' を表示（'+shown.length+'件）'}
 shBtns.forEach(function(bt){bt.addEventListener('click',function(){var to=bt.getAttribute('data-shelf');if(to!==shelf)setShelf(to,true)})});
+// 知識の地図の詳細札から、該当カテゴリのトピック絞り込み・洞察/トピック遷移を受ける
+addEventListener('imogui:filter-category',function(e){var q=e.detail&&typeof e.detail.query==='string'?e.detail.query:'';
+if(!q)return;setShelf('imozuru',false);fi.value=q;refilter();if(m.matches)setOpen(true)});
+addEventListener('imogui:open-hash',function(e){var h=e.detail&&typeof e.detail.hash==='string'?e.detail.hash:'';
+if(!h)return;var closing=m.matches&&b.classList.contains('open');swap(h,closing?function(){pushed=false;setOpen(false)}:null)});
 if(shNone)shNone.querySelector('button').addEventListener('click',function(){setShelf('imozuru',true);
 var z=document.querySelector('.shelf button[data-shelf="imozuru"]');if(z)z.focus()});
 function clearFind(){fi.value='';refilter();fi.focus()}
@@ -2059,6 +2128,455 @@ var op=[];d.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.n
 w.addEventListener('afterprint',function(){op.forEach(function(x){x.open=false})},{once:true});
 w.focus();w.print()});
 })();""".replace("@@PRINT_CSS@@", json.dumps(skin.PRINT_CSS))
+
+# 知識の地図（imogui 棚ホームのズーム包含円図譜）。外部ライブラリ無しで静的 HTML・--bundle 互換を保つ。
+# ラベル衝突と円への被りを防ぐため、親円の天冠余白・12 時位置の象牙水平銘板・末端円の内接幅チェックと 2D 衝突回避を適用する
+MAP_JS = r"""(function(){
+var mapSec=document.getElementById('imogui-map'),svgEl=document.getElementById('imogui-svg'),stageEl=document.getElementById('imogui-stage');
+if(!mapSec||!svgEl||!stageEl)return;
+var payload=null;
+try{payload=JSON.parse(mapSec.getAttribute('data-map')||'null')}catch(x){return}
+if(!payload||typeof payload!=='object'||!payload.root||typeof payload.root!=='object')return;
+
+var SVG_NS='http://www.w3.org/2000/svg';
+var hoverEl=document.getElementById('imogui-hover'),crumbsEl=document.getElementById('imogui-crumbs'),
+statsEl=document.getElementById('imogui-stats'),resetBtn=document.getElementById('imogui-reset'),
+hintEl=document.getElementById('imogui-hint'),dTitle=document.getElementById('imogui-d-title'),
+dMeta=document.getElementById('imogui-d-meta'),dDesc=document.getElementById('imogui-d-desc'),
+dLifted=document.getElementById('imogui-d-lifted'),dChildren=document.getElementById('imogui-d-children'),
+dCta=document.getElementById('imogui-d-cta'),dFoot=document.getElementById('imogui-d-foot');
+
+var nodeMap=Object.create(null),rootNode=null,focusNode=null,selectedNode=null,view={x:0,y:0,r:100},animId=0;
+var VIEW_W=660,VIEW_H=460;
+
+function svgNode(tag,attrs){
+  var el=document.createElementNS(SVG_NS,tag);
+  if(attrs){Object.keys(attrs).forEach(function(k){el.setAttribute(k,String(attrs[k]))})}
+  return el;
+}
+
+function enrich(raw,parent,depth){
+  var kids=Array.isArray(raw.children)?raw.children:[];
+  var ins=Array.isArray(raw.insights)?raw.insights:[];
+  var tps=Array.isArray(raw.topics)?raw.topics:[];
+  var lks=Array.isArray(raw.links)?raw.links:[];
+  var n={id:String(raw.id||''),name:String(raw.name||''),desc:String(raw.desc||''),muted:raw.muted===true,
+    parent:parent,depth:depth,children:[],insights:ins,topics:tps,links:lks,count:Number.isFinite(raw.count)?raw.count:0};
+  if(kids.length){
+    n.children=kids.map(function(c){return enrich(c,n,depth+1)});
+    var ownSet=Object.create(null);
+    tps.forEach(function(t){if(t&&t.slug)ownSet[t.slug]=true});
+    n.children.forEach(function(c){Object.keys(c._slugs).forEach(function(s){ownSet[s]=true})});
+    n._slugs=ownSet;
+    var uCnt=Object.keys(ownSet).length;
+    n.totalCount=uCnt>0?uCnt:n.children.reduce(function(s,c){return s+c.totalCount},0);
+    n.insightCount=ins.length+n.children.reduce(function(s,c){return s+c.insightCount},0);
+    n.catCount=(depth>0&&!n.muted?1:0)+n.children.reduce(function(s,c){return s+c.catCount},0);
+  }else{
+    var leafSet=Object.create(null);
+    tps.forEach(function(t){if(t&&t.slug)leafSet[t.slug]=true});
+    n._slugs=leafSet;
+    n.totalCount=n.count>0?n.count:tps.length;
+    n.insightCount=ins.length;
+    n.catCount=depth>0&&!n.muted?1:0;
+  }
+  nodeMap[n.id]=n;
+  return n;
+}
+
+// 兄弟円のパッキング（重複ゼロ＋外接円を反復精密化）
+function packSiblings(items){
+  if(!items.length)return {r:12};
+  if(items.length===1){items[0].lx=0;items[0].ly=0;return {r:items[0].r}}
+  var sorted=items.slice().sort(function(a,b){return b.r-a.r});
+  var gap=5.5;
+  sorted[0].lx=0;sorted[0].ly=0;
+  sorted[1].lx=sorted[0].r+sorted[1].r+gap;sorted[1].ly=0;
+  for(var i=2;i<sorted.length;i++){
+    var c=sorted[i],best=null;
+    for(var a=0;a<i;a++){
+      for(var b=a+1;b<i;b++){
+        var ca=sorted[a],cb=sorted[b],da=ca.r+c.r+gap,db=cb.r+c.r+gap;
+        var dx=cb.lx-ca.lx,dy=cb.ly-ca.ly,d=Math.hypot(dx,dy);
+        if(d<1e-6||d>da+db||d<Math.abs(da-db))continue;
+        var ex=dx/d,ey=dy/d,x=(da*da-db*db+d*d)/(2*d),h=Math.sqrt(Math.max(0,da*da-x*x));
+        for(var si=0;si<2;si++){
+          var s=si===0?1:-1,px=ca.lx+x*ex-s*h*ey,py=ca.ly+x*ey+s*h*ex,ok=true;
+          for(var k=0;k<i;k++){
+            var ck=sorted[k];
+            if(Math.hypot(px-ck.lx,py-ck.ly)<ck.r+c.r+gap-0.5){ok=false;break}
+          }
+          if(!ok)continue;
+          var dist0=Math.hypot(px,py);
+          if(!best||dist0<best.dist0)best={px:px,py:py,dist0:dist0};
+        }
+      }
+    }
+    if(best){c.lx=best.px;c.ly=best.py}
+    else{var ang=i*2.39996,rad=sorted[0].r+c.r+gap*2;c.lx=Math.cos(ang)*rad;c.ly=Math.sin(ang)*rad}
+  }
+  var cx=0,cy=0,wsum=0;
+  sorted.forEach(function(it){cx+=it.lx*it.r;cy+=it.ly*it.r;wsum+=it.r});
+  if(wsum>0){cx/=wsum;cy/=wsum}
+  for(var step=0;step<18;step++){
+    var far=sorted[0],maxD=-1;
+    sorted.forEach(function(it){var dd=Math.hypot(it.lx-cx,it.ly-cy)+it.r;if(dd>maxD){maxD=dd;far=it}});
+    var fdx=far.lx-cx,fdy=far.ly-cy,fd=Math.hypot(fdx,fdy)||1;
+    cx+=(fdx/fd)*(maxD*0.04);cy+=(fdy/fd)*(maxD*0.04);
+  }
+  var R=0;
+  sorted.forEach(function(it){it.lx-=cx;it.ly-=cy;R=Math.max(R,Math.hypot(it.lx,it.ly)+it.r)});
+  return {r:R};
+}
+
+// 親円の上端に天冠余白を確保するため、子円群をわずかに下へ逃がす
+function layoutPack(n){
+  if(!n.children.length){n.r=Math.sqrt(Math.max(n.totalCount,2.5))*8.5+9;return}
+  n.children.forEach(layoutPack);
+  var res=packSiblings(n.children);
+  if(n.depth===0){n.r=res.r+16;return}
+  var shift=Math.max(8,res.r*0.11);
+  n.children.forEach(function(c){c.ly+=shift});
+  var maxR=0;
+  n.children.forEach(function(c){maxR=Math.max(maxR,Math.hypot(c.lx,c.ly)+c.r)});
+  n.r=maxR+Math.max(10,res.r*0.07);
+}
+
+function assignAbs(n,x,y){n.x=x;n.y=y;n.children.forEach(function(c){assignAbs(c,x+c.lx,y+c.ly)})}
+function ancestors(n){var a=[];for(var p=n;p;p=p.parent)a.unshift(p);return a}
+function allNodes(n,out){out=out||[];out.push(n);n.children.forEach(function(c){allNodes(c,out)});return out}
+
+function collectLinks(target){
+  var pairs=[],sub=Object.create(null);
+  allNodes(target).forEach(function(n){sub[n.id]=true});
+  allNodes(rootNode).forEach(function(n){
+    n.links.forEach(function(tid){
+      if(sub[n.id]||sub[tid]){
+        var other=nodeMap[tid];
+        if(other&&n.id<other.id)pairs.push([n,other]);
+      }
+    });
+  });
+  return pairs;
+}
+
+function estTextWidth(str,fs){
+  var w=0;
+  for(var i=0;i<str.length;i++)w+=str.charCodeAt(i)>127?1.02:0.6;
+  return w*fs;
+}
+function hitBox(a,b,pad){return !(a.x+a.w+pad<=b.x||b.x+b.w+pad<=a.x||a.y+a.h+pad<=b.y||b.y+b.h+pad<=a.y)}
+
+function charKind(code){
+  if(code>=0x30A0&&code<=0x30FF)return 1; // カタカナ
+  if(code>=0x3040&&code<=0x309F)return 2; // ひらがな
+  if((code>=0x30&&code<=0x39)||(code>=0x41&&code<=0x5A)||(code>=0x61&&code<=0x7A))return 3; // 英数字
+  return 4; // 漢字・その他
+}
+// 単語の途中で不自然に切らないよう、区切り記号→文字種境界の順で自然な 2 行分割を探す
+function splitNatural(str,maxW,fs){
+  if(estTextWidth(str,fs)<=maxW)return [str];
+  var best=null,mid=str.length/2;
+  for(var i=1;i<str.length-1;i++){
+    var ch=str.charAt(i);
+    if(ch==='・'||ch==='／'||ch==='/'||ch===' '||ch==='-'||ch==='−'){
+      var a1=str.slice(0,i+1).trim(),b1=str.slice(i+1).trim();
+      if(a1&&b1&&estTextWidth(a1,fs)<=maxW&&estTextWidth(b1,fs)<=maxW){
+        var sc=Math.abs(i+0.5-mid);
+        if(!best||sc<best.sc)best={lines:[a1,b1],sc:sc};
+      }
+    }
+  }
+  if(best)return best.lines;
+  for(var j=1;j<str.length;j++){
+    var k0=charKind(str.charCodeAt(j-1)),k1=charKind(str.charCodeAt(j));
+    if(k0!==k1&&!(k0===2&&k1===2)){
+      var a2=str.slice(0,j),b2=str.slice(j);
+      if(a2.length>=2&&b2.length>=2&&estTextWidth(a2,fs)<=maxW&&estTextWidth(b2,fs)<=maxW){
+        var sc2=Math.abs(j-mid);
+        if(!best||sc2<best.sc)best={lines:[a2,b2],sc:sc2};
+      }
+    }
+  }
+  return best?best.lines:null;
+}
+function fitLeafLabel(str,maxW,baseFs,allowTrunc){
+  var sizes=[baseFs,Math.max(10.5,baseFs-1),Math.max(10,baseFs-2)];
+  for(var i=0;i<sizes.length;i++){
+    if(estTextWidth(str,sizes[i])<=maxW)return {lines:[str],fs:sizes[i]};
+  }
+  for(var j=0;j<sizes.length;j++){
+    var sp=splitNatural(str,maxW,sizes[j]);
+    if(sp)return {lines:sp,fs:sizes[j]};
+  }
+  if(!allowTrunc)return null;
+  var fs=sizes[sizes.length-1],lbl=str;
+  while(lbl.length>3&&estTextWidth(lbl+'…',fs)>maxW)lbl=lbl.slice(0,-1);
+  return lbl.length>=4?{lines:[lbl+'…'],fs:fs}:null;
+}
+
+function drawPack(){
+  while(svgEl.firstChild)svgEl.removeChild(svgEl.firstChild);
+  // 画面幅の実寸に合わせて viewBox を 1:1 CSS ピクセルに保ち、スマホ幅で円と文字が極小化しないようにする
+  var W=Math.max(260,Math.round(stageEl.clientWidth||VIEW_W)),H=Math.max(240,Math.round(stageEl.clientHeight||VIEW_H));
+  svgEl.setAttribute('viewBox','0 0 '+W+' '+H);
+  var k=Math.min(W,H)/(view.r*2.18);
+  var tx=function(x){return (x-view.x)*k+W/2},ty=function(y){return (y-view.y)*k+H/2+4};
+  var nodes=allNodes(rootNode),focusSub=Object.create(null);
+  allNodes(focusNode).forEach(function(fn){focusSub[fn.id]=true});
+  var sel=selectedNode||focusNode,links=collectLinks(sel);
+
+  // 淡い経緯線
+  var gridR=Math.round(Math.min(W,H)*0.42);
+  var gridG=svgNode('g',{stroke:'var(--ivory-line)','stroke-opacity':'0.36','stroke-width':'0.7',fill:'none'});
+  gridG.appendChild(svgNode('line',{x1:W/2,y1:10,x2:W/2,y2:H-10}));
+  gridG.appendChild(svgNode('line',{x1:10,y1:H/2+4,x2:W-10,y2:H/2+4}));
+  gridG.appendChild(svgNode('circle',{cx:W/2,cy:H/2+4,r:gridR,'stroke-dasharray':'2 4'}));
+  svgEl.appendChild(gridG);
+
+  var cLayer=svgNode('g',{}),lLayer=svgNode('g',{'pointer-events':'none'});
+  nodes.forEach(function(n){
+    if(n.depth===0)return;
+    var cx=tx(n.x),cy=ty(n.y),sr=n.r*k;
+    if(sr<2||cx+sr<-40||cx-sr>W+40||cy+sr<-40||cy-sr>H+40)return;
+    var inFocus=!!focusSub[n.id],isSel=n===sel,isLeaf=!n.children.length,hasIns=n.insights.length>0,relDepth=n.depth-focusNode.depth;
+    // 拡大中、対象外の外縁円は視線を散らさないよう大きく沈める
+    var fill=n.muted?'var(--ivory)':(hasIns&&relDepth>=0&&relDepth<=1?'var(--ivory-hi)':(n.depth<=1?'var(--ivory)':'var(--ivory-hi)'));
+    var stroke='var(--ivory-line)',sw=1,dash='';
+    if(n.muted){stroke='var(--ivory-sub)';dash='3 3'}
+    else if(hasIns){stroke='var(--amber-dark)';sw=isSel?1.8:1.3}
+    else if(isSel){stroke='var(--ivory-ink)';sw=1.6}
+    else if(n.depth===1){stroke='var(--ivory-sub)';sw=1.15}
+    var clickable=inFocus&&(relDepth===1||(relDepth===0&&n===focusNode));
+    var attrs={'data-nid':n.id,cx:cx.toFixed(1),cy:cy.toFixed(1),r:sr.toFixed(1),fill:fill,
+      'fill-opacity':inFocus?(isLeaf?'0.94':'0.72'):'0.18',
+      stroke:stroke,'stroke-opacity':inFocus?'1':'0.22','stroke-width':sw};
+    if(dash)attrs['stroke-dasharray']=dash;
+    if(clickable)attrs.style='cursor:pointer';else attrs['pointer-events']='none';
+    cLayer.appendChild(svgNode('circle',attrs));
+  });
+
+  // 選択時のみ関係線（円内文字へ絶対に被らないよう外周縁どうしを弓なりに結び、近接円では接点を外へ開いてドットの重なりを防ぐ）
+  if(sel.depth>0&&links.length){
+    links.forEach(function(pair){
+      var a=pair[0],b=pair[1];
+      if(!focusSub[a.id]||!focusSub[b.id])return;
+      var ax0=tx(a.x),ay0=ty(a.y),bx0=tx(b.x),by0=ty(b.y),ar=a.r*k,br=b.r*k;
+      var dx=bx0-ax0,dy=by0-ay0,dist=Math.hypot(dx,dy);
+      if(dist<ar+br+3)return;
+      var ux=dx/dist,uy=dy/dist,gap=dist-ar-br;
+      var ang=gap<20?0.26:0.08,cs=Math.cos(ang),sn=Math.sin(ang);
+      var ax=ax0+(ux*cs-uy*sn)*ar,ay=ay0+(uy*cs+ux*sn)*ar;
+      var bx=bx0+(-ux*cs-uy*sn)*br,by=by0+(-uy*cs+ux*sn)*br;
+      var chord=Math.hypot(bx-ax,by-ay),bow=Math.min(28,Math.max(12,chord*0.32));
+      var mx=(ax+bx)/2,my=(ay+by)/2,qx=mx-uy*bow,qy=my+ux*bow;
+      cLayer.appendChild(svgNode('path',{d:'M'+ax.toFixed(1)+','+ay.toFixed(1)+' Q'+qx.toFixed(1)+','+qy.toFixed(1)+' '+bx.toFixed(1)+','+by.toFixed(1),
+        fill:'none',stroke:'var(--p-src)','stroke-width':'1.6','stroke-dasharray':'3 2.5','pointer-events':'none'}));
+      cLayer.appendChild(svgNode('circle',{cx:ax.toFixed(1),cy:ay.toFixed(1),r:'2.7',fill:'var(--p-src)','pointer-events':'none'}));
+      cLayer.appendChild(svgNode('circle',{cx:bx.toFixed(1),cy:by.toFixed(1),r:'2.7',fill:'var(--p-src)','pointer-events':'none'}));
+    });
+  }
+
+  // ラベル保護：フォーカス配下のノードだけを対象にし、象牙水平銘板・内接幅/2行折り返し・2D 衝突回避を順に適用
+  var placed=[],cands=allNodes(focusNode).filter(function(n){var rd=n.depth-focusNode.depth;return n.depth>0&&(rd===1||rd===2)})
+    .sort(function(a,b){return (a.depth-b.depth)||(b.r-a.r)});
+
+  cands.forEach(function(n){
+    var cx=tx(n.x),cy=ty(n.y),sr=n.r*k,relDepth=n.depth-focusNode.depth;
+    if(cx+sr<0||cx-sr>W||cy+sr<0||cy-sr>H)return;
+    if(n.children.length){
+      if(relDepth===1&&sr<24)return;
+      if(relDepth===2&&sr<(n.insights.length?32:44))return;
+      var fs=relDepth===1?(sr>=82?13.5:12):11,dotW=n.insights.length?10:0,padX=8;
+      var tw=estTextWidth(n.name,fs),pw=tw+dotW+padX*2,ph=fs+8;
+      var px=Math.max(6,Math.min(W-pw-6,cx-pw/2)),py=Math.max(6,cy-sr-ph*0.42);
+      var box={x:px,y:py,w:pw,h:ph};
+      if(placed.some(function(b){return hitBox(box,b,3)}))return;
+      placed.push(box);
+      var g=svgNode('g',{'data-label':n.id});
+      g.appendChild(svgNode('rect',{x:px.toFixed(1),y:py.toFixed(1),width:pw.toFixed(1),height:ph.toFixed(1),rx:'1.5',
+        fill:'var(--ivory-hi)',stroke:n.insights.length?'var(--amber-dark)':'var(--ivory-line)','stroke-width':'0.9'}));
+      if(n.insights.length)g.appendChild(svgNode('circle',{cx:(px+padX+3).toFixed(1),cy:(py+ph/2).toFixed(1),r:'3',fill:'var(--amber-dark)'}));
+      var txEl=svgNode('text',{x:(px+padX+dotW).toFixed(1),y:(py+ph/2+fs*0.34).toFixed(1),'font-family':'var(--head)','font-size':fs,'font-weight':'700',fill:'var(--sumi)'});
+      txEl.textContent=n.name;
+      g.appendChild(txEl);
+      lLayer.appendChild(g);
+    }else{
+      if(relDepth===2&&sr<(n.insights.length?26:34))return;
+      if(sr<22)return;
+      var baseFs=sr>=54?13:(sr>=36?12:11),maxW=sr*1.7;
+      // 孫階層（relDepth===2）は省略記号で途中切れを出さず、全文が綺麗に収まる円だけ表示する
+      var fit=fitLeafLabel(n.name,maxW,baseFs,relDepth===1);
+      if(!fit)return;
+      var lines=fit.lines,lfs=fit.fs;
+      var ltw=lines.reduce(function(m,s){return Math.max(m,estTextWidth(s,lfs))},0);
+      var showCnt=relDepth===1&&sr>=30;
+      var lh=lfs+3,bh=lines.length*lh+(showCnt?16:2);
+      if(bh>sr*1.7)showCnt=false;
+      var lbox={x:cx-ltw/2,y:cy-bh/2,w:ltw,h:bh};
+      if(placed.some(function(b){return hitBox(lbox,b,2)}))return;
+      placed.push(lbox);
+      var lg=svgNode('g',{'data-label':n.id});
+      var startY=cy-(bh/2)+lfs*0.92;
+      lines.forEach(function(ln,idx){
+        var t1=svgNode('text',{x:cx.toFixed(1),y:(startY+idx*lh).toFixed(1),'text-anchor':'middle','font-family':'var(--head)','font-size':lfs,'font-weight':'700',
+          fill:n.muted?'var(--ivory-sub)':'var(--sumi)',stroke:'var(--ivory-hi)','stroke-width':'3','paint-order':'stroke','stroke-linejoin':'round'});
+        t1.textContent=ln;
+        lg.appendChild(t1);
+      });
+      if(showCnt){
+        var t2=svgNode('text',{x:cx.toFixed(1),y:(startY+lines.length*lh+3).toFixed(1),'text-anchor':'middle','font-family':'var(--latin)','font-size':sr>=46?14.5:12.5,
+          fill:'var(--ivory-sub)',stroke:'var(--ivory-hi)','stroke-width':'2.5','paint-order':'stroke'});
+        t2.textContent=String(n.totalCount);
+        lg.appendChild(t2);
+      }
+      lLayer.appendChild(lg);
+    }
+  });
+  svgEl.appendChild(cLayer);svgEl.appendChild(lLayer);
+}
+
+function zoomTo(target,instant){
+  focusNode=target;selectedNode=target;hoverEl.hidden=true;
+  var end={x:target.x,y:target.y,r:target.r};
+  cancelAnimationFrame(animId);
+  var rm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if(instant||rm){view=end;renderDetail();drawPack();return}
+  var start={x:view.x,y:view.y,r:view.r},t0=performance.now(),dur=300;
+  renderDetail();
+  (function tick(now){
+    var p=Math.min(1,(now-t0)/dur),e=1-Math.pow(1-p,3);
+    view={x:start.x+(end.x-start.x)*e,y:start.y+(end.y-start.y)*e,r:start.r+(end.r-start.r)*e};
+    drawPack();
+    if(p<1)animId=requestAnimationFrame(tick);
+  })(t0);
+}
+
+function renderDetail(){
+  crumbsEl.textContent='';
+  var chain=ancestors(focusNode);
+  chain.forEach(function(nd,idx){
+    if(idx>0){var sp=document.createElement('span');sp.className='sep';sp.setAttribute('aria-hidden','true');sp.textContent='›';crumbsEl.appendChild(sp)}
+    var bt=document.createElement('button');bt.type='button';bt.textContent=nd.name;
+    if(idx===chain.length-1)bt.setAttribute('aria-current','location');
+    else bt.addEventListener('click',function(){zoomTo(nd,false)});
+    crumbsEl.appendChild(bt);
+  });
+  resetBtn.hidden=focusNode===rootNode;
+  hintEl.textContent=focusNode===rootNode?'円を押すと中へ拡大します':'さらに子円へ拡大・外余白かパンくずで上へ戻ります';
+
+  statsEl.textContent='';
+  var isRoot=focusNode===rootNode;
+  var sc=isRoot&&Number.isFinite(payload.totalCats)?payload.totalCats:focusNode.catCount;
+  var si=isRoot&&Number.isFinite(payload.totalInsights)?payload.totalInsights:focusNode.insightCount;
+  var st=isRoot&&Number.isFinite(payload.totalTopics)?payload.totalTopics:focusNode.totalCount;
+  [['棚',sc,''],['洞察',si,'accent-n'],['トピック',st,'']].forEach(function(row){
+    var wrap=document.createElement('span');wrap.appendChild(document.createTextNode(row[0]));
+    var bEl=document.createElement('b');if(row[2])bEl.className=row[2];bEl.textContent=String(row[1]);
+    wrap.appendChild(bEl);statsEl.appendChild(wrap);
+  });
+
+  var target=selectedNode||focusNode;
+  dTitle.textContent=target===rootNode?'全体の内訳':target.name;
+  var tTotal=target===rootNode&&Number.isFinite(payload.totalTopics)?payload.totalTopics:target.totalCount;
+  var iTotal=target===rootNode&&Number.isFinite(payload.totalInsights)?payload.totalInsights:target.insightCount;
+  var childSum=target.children.reduce(function(s,c){return s+c.totalCount},0);
+  var overlapNote=target!==rootNode&&target.children.length>1&&childSum>tTotal?'（重複所属あり）':'';
+  dMeta.textContent=tTotal+' 件'+overlapNote+(iTotal?' · 洞察 '+iTotal+' 件':'');
+  dDesc.textContent=target.desc||'';
+
+  dLifted.textContent='';
+  if(target.insights.length){
+    dLifted.hidden=false;
+    target.insights.forEach(function(ins){
+      var bt=document.createElement('button');bt.type='button';bt.className='map-lifted-btn';
+      var left=document.createElement('span');
+      var kEl=document.createElement('span');kEl.className='map-lifted-k';kEl.textContent='引き上げた共通原理';
+      var tEl=document.createElement('span');tEl.className='map-lifted-t';tEl.textContent=ins.title;
+      left.append(kEl,tEl);
+      var mEl=document.createElement('span');mEl.className='map-lifted-m';mEl.textContent=ins.meta+(ins.stale?' · '+ins.stale:'');
+      bt.append(left,mEl);
+      bt.addEventListener('click',function(){dispatchEvent(new CustomEvent('imogui:open-hash',{detail:{hash:'#doc/'+ins.doc}}))});
+      dLifted.appendChild(bt);
+    });
+  }else{dLifted.hidden=true}
+
+  dChildren.textContent='';
+  if(target.children.length){
+    dChildren.hidden=false;
+    target.children.forEach(function(ch){
+      var li=document.createElement('li'),bt=document.createElement('button');bt.type='button';
+      var nm=document.createElement('span');nm.className='nm';
+      if(ch.insights.length>0){var dot=document.createElement('i');dot.className='map-dot accent';dot.setAttribute('aria-hidden','true');nm.appendChild(dot)}
+      var txt=document.createElement('span');txt.textContent=ch.name;nm.appendChild(txt);
+      var cnt=document.createElement('span');cnt.className='cnt';cnt.textContent=String(ch.totalCount);
+      bt.append(nm,cnt);
+      bt.addEventListener('click',function(){if(ch.children.length)zoomTo(ch,false);else{selectedNode=ch;renderDetail();drawPack()}});
+      li.appendChild(bt);dChildren.appendChild(li);
+    });
+  }else if(target.topics.length){
+    dChildren.hidden=false;
+    target.topics.slice(0,24).forEach(function(tp){
+      var li=document.createElement('li'),bt=document.createElement('button');bt.type='button';
+      var nm=document.createElement('span');nm.className='nm';
+      if(tp.doc){var dot=document.createElement('i');dot.className='map-dot accent';dot.setAttribute('aria-hidden','true');nm.appendChild(dot)}
+      var txt=document.createElement('span');txt.textContent=tp.title;nm.appendChild(txt);
+      bt.appendChild(nm);
+      bt.addEventListener('click',function(){
+        var h=tp.doc?'#doc/'+tp.doc:'#t-'+tp.slug;
+        dispatchEvent(new CustomEvent('imogui:open-hash',{detail:{hash:h}}));
+      });
+      li.appendChild(bt);dChildren.appendChild(li);
+    });
+  }else{dChildren.hidden=true}
+
+  if(target.insights.length){
+    var topIns=target.insights[0];
+    dCta.hidden=false;
+    dCta.textContent='『'+topIns.title+'』を開く';
+    dCta.onclick=function(){dispatchEvent(new CustomEvent('imogui:open-hash',{detail:{hash:'#doc/'+topIns.doc}}))};
+    dFoot.textContent='洞察レポートを開き、左下の戻るボタンで元トピック一覧へ戻れます';
+  }else if(target!==rootNode&&!target.muted){
+    dCta.hidden=false;
+    dCta.textContent='『'+target.name+'』で左目録を絞り込む';
+    dCta.onclick=function(){dispatchEvent(new CustomEvent('imogui:filter-category',{detail:{query:target.name}}))};
+    dFoot.textContent='左サイドバーを該当カテゴリのトピックへ絞り込みます';
+  }else{
+    dCta.hidden=true;
+    dFoot.textContent=target.muted?'物理フォルダは動かさず、まとまりが見えた順に棚へ仕分けます':'円を押すと該当の棚へ拡大します';
+  }
+}
+
+svgEl.addEventListener('pointermove',function(e){
+  var cid=e.target&&e.target.getAttribute?e.target.getAttribute('data-nid'):null;
+  if(!cid){hoverEl.hidden=true;return}
+  var n=nodeMap[cid];
+  if(!n||n===focusNode){hoverEl.hidden=true;return}
+  var r=stageEl.getBoundingClientRect();
+  var x=Math.max(70,Math.min(r.width-70,e.clientX-r.left)),y=Math.max(36,e.clientY-r.top-10);
+  hoverEl.style.left=x+'px';hoverEl.style.top=y+'px';
+  hoverEl.textContent='';
+  hoverEl.appendChild(document.createTextNode(n.name));
+  var sp=document.createElement('span');sp.textContent=String(n.totalCount);hoverEl.appendChild(sp);
+  hoverEl.hidden=false;
+});
+svgEl.addEventListener('pointerleave',function(){hoverEl.hidden=true});
+svgEl.addEventListener('click',function(e){
+  var cid=e.target&&e.target.getAttribute?e.target.getAttribute('data-nid'):null;
+  if(!cid){if(focusNode&&focusNode.parent)zoomTo(focusNode.parent,false);return}
+  var n=nodeMap[cid];if(!n)return;
+  if(n.children.length){if(n===focusNode&&n.parent)zoomTo(n.parent,false);else zoomTo(n,false)}
+  else{selectedNode=n;renderDetail();drawPack()}
+});
+resetBtn.addEventListener('click',function(){zoomTo(rootNode,false)});
+
+rootNode=enrich(payload.root,null,0);
+layoutPack(rootNode);
+assignAbs(rootNode,0,0);
+zoomTo(rootNode,true);
+if(window.ResizeObserver)new ResizeObserver(function(){if(stageEl.clientWidth>0)drawPack()}).observe(stageEl);
+})();"""
+FEATURE_JS = FEATURE_JS + "\n" + MAP_JS
 
 # サーバーに届かないとき、service worker（sw_js）が本体の代わりに返す1枚（2026-10-25 ユーザーの指摘「止まっているときの代わりの画面を端末に置いておく仕組み　ほしいね」）。
 # 起動したときにサーバーが止まっていると、手前の Tailscale が中身の無い 502 を返し、本体ごと白い画面になった。
@@ -2438,6 +2956,208 @@ def guide_html(topics: list[dict]) -> str:
 {more("項目別の集計方法", counts)}</div>""")
 
 
+def build_map_data(topics: list[dict], cats: dict[str, dict], cross_insights: list[dict]) -> dict:
+    """imogui 棚の知識の地図（ズーム包含円図譜）に渡す階層データを組み立てる。"""
+    topic_by_slug = {t["slug"]: t for t in topics}
+    cross_by_slug = {ins["slug"]: ins for ins in cross_insights}
+
+    # カテゴリ間のつながり（多重所属トピック共有＋横断洞察の共同材料）を集める
+    topic_members: dict[str, set[str]] = {}
+    for cid, entry in cats.items():
+        for slug in entry["topics"]:
+            if slug in topic_by_slug:
+                topic_members.setdefault(slug, set()).add(cid)
+    cat_links: dict[str, set[str]] = {cid: set() for cid in cats}
+    for members in topic_members.values():
+        if len(members) > 1:
+            for a in members:
+                for b in members:
+                    if a != b:
+                        cat_links[a].add(b)
+    for ins in cross_insights:
+        touched: set[str] = set()
+        for slug in ins["topics"]:
+            touched.update(topic_members.get(slug, ()))
+        for a in touched:
+            for b in touched:
+                if a != b:
+                    cat_links[a].add(b)
+
+    children_of: dict[str | None, list[str]] = {}
+    for cid, entry in cats.items():
+        parent = entry["parent"] if entry["parent"] in cats else None
+        children_of.setdefault(parent, []).append(cid)
+
+    assigned: set[str] = set()
+    used_cross: set[str] = set()
+
+    def cross_meta(ins: dict) -> str:
+        src_cnt = ins.get("insight_cur_count")
+        if src_cnt is None:
+            src_cnt = sum(topic_by_slug[s]["sources"] for s in ins["topics"] if s in topic_by_slug)
+        return f'{len(ins["topics"])} トピック · 原文 {src_cnt} 本' if src_cnt else f'{len(ins["topics"])} トピック'
+
+    def build_cat(cid: str, seen: set[str]) -> dict:
+        entry = cats[cid]
+        seen_next = seen | {cid}
+        child_ids = [ch for ch in children_of.get(cid, []) if ch not in seen_next]
+        direct_topics = []
+        ins_list = []
+        seen_ins: set[str] = set()
+        for ins_slug in entry["insights"]:
+            if ins_slug in cross_by_slug and ins_slug not in seen_ins:
+                ins = cross_by_slug[ins_slug]
+                seen_ins.add(ins_slug)
+                used_cross.add(ins_slug)
+                ins_list.append({
+                    "slug": ins["slug"],
+                    "title": ins["title"],
+                    "doc": f'{ins["doc_prefix"]}/insight.html',
+                    "meta": cross_meta(ins),
+                    "stale": stale_label(ins) if ins["insight_stale"] else "",
+                })
+        # カテゴリに明示リンクされていない横断洞察でも category フィールド一致なら抽出する
+        for ins in cross_insights:
+            if ins.get("category") == cid and ins["slug"] not in seen_ins:
+                seen_ins.add(ins["slug"])
+                used_cross.add(ins["slug"])
+                ins_list.append({
+                    "slug": ins["slug"],
+                    "title": ins["title"],
+                    "doc": f'{ins["doc_prefix"]}/insight.html',
+                    "meta": cross_meta(ins),
+                    "stale": stale_label(ins) if ins["insight_stale"] else "",
+                })
+        for slug in entry["topics"]:
+            t = topic_by_slug.get(slug)
+            if not t:
+                continue
+            assigned.add(slug)
+            doc_path = f"{slug}/insight.html" if t.get("has_insight") else None
+            direct_topics.append({"slug": slug, "title": title_of(t), "doc": doc_path})
+            if t.get("has_insight") and slug not in seen_ins:
+                seen_ins.add(slug)
+                ins_list.append({
+                    "slug": slug,
+                    "title": title_of(t),
+                    "doc": f"{slug}/insight.html",
+                    "meta": f'単一トピック · 原文 {t["sources"]} 本',
+                    "stale": stale_label(t) if t.get("insight_stale") else "",
+                })
+        return {
+            "id": cid,
+            "name": entry["name"],
+            "desc": entry["summary"],
+            "count": len(direct_topics),
+            "muted": False,
+            "insights": ins_list,
+            "links": sorted(cat_links.get(cid, ())),
+            "topics": direct_topics,
+            "children": [build_cat(ch, seen_next) for ch in child_ids],
+        }
+
+    root_children = [build_cat(cid, set()) for cid in children_of.get(None, [])]
+    # 未分類トピックは物理移動せず地図外縁の待機束として示す
+    unassigned_topics = []
+    unassigned_insights = []
+    for t in topics:
+        if t["slug"] in assigned:
+            continue
+        doc_path = f'{t["slug"]}/insight.html' if t.get("has_insight") else None
+        unassigned_topics.append({"slug": t["slug"], "title": title_of(t), "doc": doc_path})
+        if t.get("has_insight"):
+            unassigned_insights.append({
+                "slug": t["slug"],
+                "title": title_of(t),
+                "doc": f'{t["slug"]}/insight.html',
+                "meta": f'単一トピック · 原文 {t["sources"]} 本',
+                "stale": stale_label(t) if t.get("insight_stale") else "",
+            })
+    if unassigned_topics:
+        root_children.append({
+            "id": "__unassigned__",
+            "name": "未分類の束",
+            "desc": f"まだ棚へ仕分けていない {len(unassigned_topics)} トピック。まとまりが見えた順に棚へ加えます。",
+            "count": len(unassigned_topics),
+            "muted": True,
+            "insights": unassigned_insights,
+            "links": [],
+            "topics": unassigned_topics,
+            "children": [],
+        })
+
+    root_insights = []
+    for ins in cross_insights:
+        if ins["slug"] not in used_cross:
+            root_insights.append({
+                "slug": ins["slug"],
+                "title": ins["title"],
+                "doc": f'{ins["doc_prefix"]}/insight.html',
+                "meta": cross_meta(ins),
+                "stale": stale_label(ins) if ins["insight_stale"] else "",
+            })
+
+    insight_total = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights)
+    root_desc = (
+        f"分類済みの {len(cats)} 棚と未分類の束。気になる塊を押すと中へ拡大します。"
+        if cats else "棚（shelf.json）はまだ未作成です。imogui の shelf で親子の棚を組むとここに階層が現れます。"
+    )
+    return {
+        "totalTopics": len(topics),
+        "totalInsights": insight_total,
+        "totalCats": len(cats),
+        "root": {
+            "id": "root",
+            "name": "知識の地図",
+            "desc": root_desc,
+            "count": len(topics),
+            "muted": False,
+            "insights": root_insights,
+            "links": [],
+            "topics": [],
+            "children": root_children,
+        },
+    }
+
+
+def map_home_html(topics: list[dict], cats: dict[str, dict], cross_insights: list[dict]) -> str:
+    """imogui 棚のホーム（ズーム包含円図譜＋選択詳細札）。"""
+    data = build_map_data(topics, cats, cross_insights)
+    # ページ内の <script> タグ数を増やさず CSP 境界を保つため、JSON はエスケープ済みの data-map 属性に載せる
+    raw_json = esc(json.dumps(data, ensure_ascii=False))
+    return (
+        f'<section class="home-map" id="imogui-map" aria-label="知識の地図" data-map="{raw_json}">'
+        '<div class="card">'
+        '<div class="map-head">'
+        '<nav class="map-crumbs" id="imogui-crumbs" aria-label="現在位置"></nav>'
+        '<div class="map-stats" id="imogui-stats"></div>'
+        '</div>'
+        '<div class="map-subbar">'
+        '<span id="imogui-hint">円を押すと中へ拡大します</span>'
+        '<div class="map-legend-items">'
+        '<span><i class="map-dot accent"></i>共通原理あり</span>'
+        '<span><i class="map-dot rel"></i>選択中の共有関係</span>'
+        '<span><i class="map-dot dashed"></i>未分類の束</span>'
+        '</div>'
+        '</div>'
+        '<div class="map-stage" id="imogui-stage">'
+        '<svg class="imogui-svg" id="imogui-svg" viewBox="0 0 660 410" role="img" aria-label="ズーム包含円図譜"></svg>'
+        '<div class="map-hover" id="imogui-hover" hidden></div>'
+        '<button type="button" class="map-reset" id="imogui-reset" hidden>全体へ戻る</button>'
+        '</div>'
+        '</div>'
+        '<div class="card" aria-label="選択中の棚の詳細">'
+        '<div class="map-detail-head"><h2 id="imogui-d-title"></h2><span class="map-detail-meta" id="imogui-d-meta"></span></div>'
+        '<p class="map-detail-desc" id="imogui-d-desc"></p>'
+        '<div class="map-lifted-list" id="imogui-d-lifted" hidden></div>'
+        '<ul class="map-children" id="imogui-d-children" hidden></ul>'
+        '<div class="map-detail-act"><button type="button" class="btn pri" id="imogui-d-cta" hidden></button>'
+        '<span class="map-detail-foot" id="imogui-d-foot"></span></div>'
+        '</div>'
+        '</section>'
+    )
+
+
 def home_html(topics: list[dict], cross_insights: list[dict] | None = None) -> str:
     reasons = Counter(t["reason_class"] for t in topics if t["reason_class"] != "記録欠落").most_common()
     hosts = Counter(h for t in topics for h in t["hosts"])
@@ -2622,7 +3342,7 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
             f'<aside><ol>{items}</ol>{FIND_NONE}{SHELF_NONE}<p class="sr" id="find-n" aria-live="polite"></p></aside></div>'
             f'{pager_html("pc")}<button class="grip" type="button" aria-label="サイドバーを開く・閉じる（ドラッグでも動く）"></button></div>',
             '<button class="shade" type="button" aria-label="サイドバーを閉じる" tabindex="-1"></button><div class="frame" aria-hidden="true"></div>',
-            '<main><div class="view">', home_html(topics, cross_insights),
+            '<main><div class="view">', home_html(topics, cross_insights), map_home_html(topics, cats, cross_insights),
             *[insight_detail_html(ins, topic_titles) for ins in cross_insights],
             *[topic_html(t, topic_cats.get(t["slug"]), topic_cross.get(t["slug"])) for t in topics],
             f'<section class="topic guide" id="guide">{guide_html(topics)}</section>',
