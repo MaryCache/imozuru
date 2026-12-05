@@ -40,28 +40,30 @@ Web からの検索や原文の取得は `imozuru` が受け持ち、`imogui` �
 
 ## 統合の 6 ステップ
 
-以下の 6 段階を順に実行し、監査と機械検査で出た欠陥を改訂してから最終文書を出力する。
+以下の手順を順に実行し、監査と機械検査で出た欠陥を改訂してから最終文書を出力する。
 
-1. 対象フォルダ（既定は `~/research/<話題>/`）の `sources/`・`map.md`・`fetch-log.jsonl` を確認し、`imogui.py init <topic_dir>` で `synthesis.json` の骨組みを作成する。
+1. 着手前に `imogui.py catalog <research_dir>` で既存の洞察と階層カテゴリ棚（`shelf.json`）を確認し、同じ問いの洞察があれば使い回す（原文更新があれば再生成）。新規に組むときは単一トピック（`~/research/<話題>/`）または複数トピック横断（`~/research/insights/<名前>/`）を決め、`imogui.py init` で `synthesis.json` の骨組みを作成する。
 2. `sources/` の本文を精読する前に、問いと `map.md` の論点だけから、素朴な問い（`naive_questions`）と採用候補の枠組みが予測する観測（`registered: "before_facts"`）を登録する。既読の資料から作った予測は `after_facts` にする。
 3. 原文からローカル行番号と引用付きで事実（`facts`）を抽出し、一次資料の系統（`origin`）を揃えたうえで、`observation`・`mechanism`・`principle` の 3 層（`insights`）へ束ね直す。
 4. 問いの連鎖で論証ステップ（`steps`）を組み、最強形の対立説明（`rejected_alternative`）と崩れたときの結論変化を含む前提の一覧（`assumptions`）を記入し、内部 ID や仕組み語を含まない本文・脚注・依頼対応表（`report`）を作成する。
 5. 論を設計した文脈とは別のサブエージェントまたは別スレッド（複数モデル環境では異系統モデル推奨）へ `synthesis.json` と参照原文を渡し、論理の飛躍・対立説明の弱さ・隠れた前提を監査させて `audit` へ記録し改訂する。
-6. `imogui.py check` の終了コード `0` を確認し、`imogui.py build` で `insight.md` と `insight.html` を生成して利用者へ渡す。
+6. `imogui.py check` の終了コード `0` を確認し、`imogui.py build`（横断時は `--research-dir <research_dir>` 指定）で `insight.md` と `insight.html` を生成して利用者へ渡す。
 
 ## 検査・生成 CLI（scripts/imogui.py）
 
 同梱スクリプトは `<このスキルのフォルダ>/scripts/imogui.py` を呼び出して実行し、Python 3.10 以上の標準ライブラリだけで動作する。
 
 ```bash
+python3 "<このスキルのフォルダ>/scripts/imogui.py" catalog <research_dir> --json
+python3 "<このスキルのフォルダ>/scripts/imogui.py" shelf tree <research_dir>
 python3 "<このスキルのフォルダ>/scripts/imogui.py" init <topic_dir>
 python3 "<このスキルのフォルダ>/scripts/imogui.py" check <topic_dir> --strict --json
 python3 "<このスキルのフォルダ>/scripts/imogui.py" build <topic_dir>
-python3 "<このスキルのフォルダ>/scripts/imogui.py" build <topic_dir> --sources <topic_dir>/docs
+python3 "<このスキルのフォルダ>/scripts/imogui.py" build <research_dir>/insights/<name> --research-dir <research_dir>
 ```
 
 終了コードは `0=PASS`、`1=検証 FAIL`（`--strict` 指定時は警告も `1`）、`2=引数・ファイル・JSON 破損・パス境界違反などの実行エラーであり、`--json` 指定時も変わらない。
-`build` は検査を通過したときだけ `insight.md` と `insight.html` を原子書き込みで生成し、`imozuru` の `dashboard.py` は生成済みファイルを「洞察レポート」として一覧・配信・束書き出しへ自動で連動する。
+`build` は検査を通過したときだけ `insight.md` と `insight.html` を原子書き込みで生成し、`imozuru` の `dashboard.py` は生成済みファイルを `imogui` 棚・配信・束書き出しへ自動で連動する。
 
 ## 境界
 

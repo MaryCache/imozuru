@@ -32,9 +32,9 @@ IMOZURU_DOCS = [
     IMOZURU_DIR / "references" / "tools.md",
     IMOZURU_DIR / "references" / "search-routes.md",
 ]
-SUBCOMMANDS = ("init", "check", "build")
-# 文書が「このスキルが持つオプション」として約束している5つ。--help の側とも突き合わせる
-IMOGUI_OPTIONS = {"--synthesis", "--sources", "--strict", "--json", "--force"}
+SUBCOMMANDS = ("init", "check", "build", "catalog", "shelf")
+# 文書が「トップレベルサブコマンドが受けるオプション」として約束している8つ。--help の側とも突き合わせる
+IMOGUI_OPTIONS = {"--synthesis", "--sources", "--research-dir", "--topics", "--category", "--strict", "--json", "--force"}
 
 # 禁止する不可視文字のコードポイント（Bidi の埋め込み・上書き・分離、ALM、LRM・RLM、行・段落区切り、ゼロ幅スペース、BOM）。
 # この試験ファイル自体に生の文字を置かないよう、数値から組み立てる
@@ -106,13 +106,13 @@ class ImoguiCliContractTest(unittest.TestCase):
             self.assertEqual(documented, help_options(IMOGUI_PY, sub), f"{sub} の書式の表と --help が違う")
 
     def test_option_table_names_the_subcommands_that_really_accept_each_option(self) -> None:
-        """「オプション」表の「対象」欄（3つとも・check・build など）が、実際にそのオプションを受ける範囲と一致する。"""
+        """「オプション」表の「対象」欄が、実際にそのオプションを受けるトップレベルサブコマンドと一致する。"""
         text = read(IMOGUI_SCHEMA)
         accepted = {sub: help_options(IMOGUI_PY, sub) for sub in SUBCOMMANDS}
         seen: set[str] = set()
         for flag, scope in re.findall(r"^\| `(--[a-z-]+)(?: [A-Z]+)?` \| ([^|]+) \|", text, flags=re.M):
             seen.add(flag)
-            named = set(SUBCOMMANDS) if "3つとも" in scope else set(re.findall(r"`(init|check|build)`", scope))
+            named = set(re.findall(r"`(init|check|build|catalog|shelf)`", scope))
             actual = {sub for sub in SUBCOMMANDS if flag in accepted[sub]}
             self.assertEqual(named, actual, f"{flag} の対象が文書と実装で違う")
         self.assertEqual(seen, IMOGUI_OPTIONS)
@@ -121,14 +121,16 @@ class ImoguiCliContractTest(unittest.TestCase):
         for doc in (IMOGUI_SKILL, IMOGUI_SCHEMA):
             for sub, rest in re.findall(r"imogui\.py (\w+)([^\n`]*)", read(doc)):
                 self.assertIn(sub, SUBCOMMANDS, f"{doc.name}: 存在しないサブコマンド {sub}")
+                if sub == "shelf":
+                    continue
                 flags = set(re.findall(r"--[a-z][a-z-]*", rest))
                 self.assertLessEqual(flags, help_options(IMOGUI_PY, sub), f"{doc.name}: {sub} に無いオプション")
 
     def test_skill_md_mentions_every_subcommand_and_the_strict_json_check(self) -> None:
         text = read(IMOGUI_SKILL)
         for sub in SUBCOMMANDS:
-            self.assertIn(f"imogui.py {sub}", text)
-        self.assertIn("imogui.py\" check <topic_dir> --strict --json", text)
+            self.assertRegex(text, rf'imogui\.py"? {sub}\b')
+        self.assertIn('imogui.py" check <topic_dir> --strict --json', text)
 
 
 class ImoguiMinimalExampleTest(unittest.TestCase):

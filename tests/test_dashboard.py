@@ -616,6 +616,88 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(info["insight_delta"], -1)
         self.assertEqual(dash.stale_label(info), "原文 -1")
 
+    def test_cross_topic_insights_and_shelf_render_bundle_and_serve(self):
+        import contextlib, io, threading, urllib.request
+        from http.server import ThreadingHTTPServer
+
+        # 第2トピックを追加し、shelf.json（親→子）と insights/visual-core/ を構成
+        t2 = self.root / "logo-topic"
+        (t2 / "sources").mkdir(parents=True)
+        (t2 / "sources" / "l1.md").write_text("logo source\n", encoding="utf-8")
+        (t2 / "map.md").write_text("# map: logo-topic\n\n問い: ロゴの造形\n題: ロゴ設計\n", encoding="utf-8")
+
+        (self.root / "shelf.json").write_text(json.dumps({
+            "schema_version": 1,
+            "categories": {
+                "creative": {"name": "創作", "parent": None, "summary": "普遍", "topics": [], "insights": ["visual-core"]},
+                "visual": {"name": "視覚表現", "parent": "creative", "summary": "絵とロゴ",
+                           "topics": ["new-topic", "logo-topic"], "insights": []},
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+
+        ins_dir = self.root / "insights" / "visual-core"
+        ins_dir.mkdir(parents=True)
+        tot, hx, missing = dash.sources_snapshot_multi(self.root, ["new-topic", "logo-topic"])
+        self.assertEqual(missing, [])
+        (ins_dir / "synthesis.json").write_text(json.dumps({
+            "title": "視覚表現の共通原理",
+            "question": "絵とロゴに共通する原則は何か",
+            "date": "2026-12-05",
+            "topics": ["new-topic", "logo-topic"],
+            "category": "creative",
+            "thesis": {"statement": "明度コントラストと輪郭が視線を導く"},
+        }, ensure_ascii=False), encoding="utf-8")
+        (ins_dir / "insight.html").write_text(
+            f'<!doctype html><html lang="ja"><head><meta charset="utf-8">'
+            f'<meta name="imogui-sources-snapshot" content="v2:2:{tot}:{hx}">'
+            f'<meta name="imogui-topics" content="new-topic,logo-topic">'
+            f'<meta name="imogui-category" content="creative"><title>視覚表現の共通原理</title></head>'
+            f'<body><main><h1>視覚表現の共通原理</h1></main></body></html>',
+            encoding="utf-8",
+        )
+        (ins_dir / "insight.md").write_text("# 視覚表現の共通原理\n\n要約。\n", encoding="utf-8")
+
+        # insights フォルダ自体は調査トピックに混ぜない
+        topics = dash.collect(self.root, [])
+        self.assertNotIn("insights", [t["slug"] for t in topics])
+
+        page = dash.render(topics, self.root)
+        self.assertIn('data-kind="cross" data-slug="insights/visual-core" data-insight="1"', page)
+        self.assertIn('data-doc-target="insights/visual-core/insight.html"', page)
+        self.assertIn('<span lang="en">imogui</span><b>1</b>', page)
+        self.assertIn("<dt>洞察</dt><dd><b>1</b>件</dd>", page)
+        self.assertIn('id="i-visual-core"', page)
+        self.assertIn("このトピックを含む横断洞察", page)
+        self.assertIn("創作 / 視覚表現", page)
+        self.assertNotIn("chip stale", page)
+
+        # 材料トピックの原文を増やすと横断洞察が stale（原文 +1）になる
+        (t2 / "sources" / "l2.md").write_text("added\n", encoding="utf-8")
+        page_stale = dash.render(topics, self.root)
+        self.assertIn('<span class="chip stale">原文 +1</span>', page_stale)
+
+        # --bundle が insights/visual-core/insight.{html,md} を含め、戻り先は ../../index.html#i-visual-core
+        dest = self.root.parent / (self.root.name + "-cross-bundle")
+        self.addCleanup(lambda: __import__("shutil").rmtree(dest, ignore_errors=True))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dash.write_bundle(topics, self.root, dest), 0)
+        bundled = (dest / "insights" / "visual-core" / "insight.html").read_text(encoding="utf-8")
+        self.assertIn('href="../../index.html#i-visual-core"', bundled)
+        self.assertTrue((dest / "insights" / "visual-core" / "insight.md").is_file())
+
+        # --serve が /insights/visual-core/insight.{html,md} を返し、sources/ は 404 で拒否する
+        server = ThreadingHTTPServer(("127.0.0.1", 0), dash.make_handler(self.root, [], "kk"))
+        server.RequestHandlerClass.log_message = lambda *a: None
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        served_html = urllib.request.urlopen(base + "/insights/visual-core/insight.html?k=kk").read().decode("utf-8")
+        self.assertIn("視覚表現の共通原理", served_html)
+        self.assertIn('href="../../index.html#i-visual-core"', served_html)
+        served_md = urllib.request.urlopen(base + "/insights/visual-core/insight.md?k=kk").read().decode("utf-8")
+        self.assertIn("<h1>視覚表現の共通原理</h1>", served_md)
+        self.assertEqual(self.request("/insights/visual-core/synthesis.json?k=kk")[0], 404)
+
 
 class PrintExpansionTests(unittest.TestCase):
     """印刷の展開: 洞察レポートの注の引用（ol.notes>li>details）も開く。私用の調査パスはコードに残さない。"""

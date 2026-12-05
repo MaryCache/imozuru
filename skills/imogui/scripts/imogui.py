@@ -64,6 +64,15 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote, urlsplit
 
 SCHEMA_VERSION = 1
+SHELF_VERSION = 1
+SHELF_FILENAME = "shelf.json"
+INSIGHTS_DIRNAME = "insights"
+RESERVED_SLUGS = frozenset({INSIGHTS_DIRNAME})
+SLUG_RE = re.compile(r"^[\w-]{1,120}$")
+SNAPSHOT_META_RE = re.compile(
+    r'<meta\s+name="imogui-sources-snapshot"\s+content="(v1:\d+:[0-9a-f]{16}|v2:\d+:\d+:[0-9a-f]{16})"\s*/?>'
+)
+TOPICS_META_RE = re.compile(r'<meta\s+name="imogui-topics"\s+content="([^"]*)"\s*/?>')
 PROFILES = ("light", "standard", "deep")
 LEVELS = ("observation", "mechanism", "principle")
 STATUSES = ("draft", "partial", "confirmed", "weakened", "refuted")
@@ -112,6 +121,11 @@ def unsafe_text(s: str) -> bool:
 
 def unsafe_name(s: str) -> bool:
     return bool(_CTRL_NAME.search(s) or _BIDI_ALL.search(s))
+
+
+def valid_slug(s) -> bool:
+    """トピック・カテゴリ・洞察のフォルダ名として安全な単一セグメントか。"""
+    return isinstance(s, str) and not unsafe_name(s) and bool(SLUG_RE.fullmatch(s)) and not s.startswith(".")
 
 
 def visible(s, keep_tab: bool = False) -> str:
@@ -207,6 +221,58 @@ def sources_snapshot(sources_real: Path | None) -> str:
             except OSError:
                 overall.update(f"{rel}\0err\n".encode("utf-8"))
     return f"v1:{len(stems)}:{overall.hexdigest()[:16]}"
+
+
+def sources_snapshot_multi(sources_map: dict[str, Path]) -> str:
+    """複数トピック横断時のスナップショット（形式: v2:<トピック数>:<総原文数>:<16桁hex>）。
+    Why: 対象トピックのいずれかに原文の追加・変更があれば dashboard.py と catalog で検知するため。"""
+    overall = hashlib.sha256()
+    total = 0
+    for topic in sorted(sources_map):
+        snap = sources_snapshot(sources_map[topic])
+        parts = snap.split(":")
+        cnt = int(parts[1]) if len(parts) == 3 and parts[1].isdigit() else 0
+        total += cnt
+        overall.update(f"{topic}\0{snap}\n".encode("utf-8"))
+    return f"v2:{len(sources_map)}:{total}:{overall.hexdigest()[:16]}"
+
+
+def _file_sha256(path: Path) -> str:
+    """原文ファイルの sha256（先頭 16 桁）。複数トピック間の同一ファイル重複を見抜くため。"""
+    fh = hashlib.sha256()
+    with io.FileIO(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            fh.update(chunk)
+    return fh.hexdigest()[:16]
+
+
+def resolve_topic_sources(research_real: Path, topics: list[str]) -> tuple[dict[str, Path], list[str]]:
+    """宣言された topics ホワイトリストを research_real 配下の sources/ に安全解決する。
+    Why: 兄弟フォルダへのアクセスを宣言済みトピックの sources/ のみに閉じ、外向き symlink を拒否する。"""
+    resolved: dict[str, Path] = {}
+    problems: list[str] = []
+    for t in topics:
+        if not valid_slug(t) or t in RESERVED_SLUGS:
+            problems.append(f"topics の名前が使えない: {t!r}")
+            continue
+        t_raw = research_real / t
+        if os.path.islink(t_raw):
+            problems.append(f"トピック {t} が symlink（境界外防止のため参照しない）")
+            continue
+        t_real = real(t_raw)
+        if t_real.parent != research_real or not t_real.is_dir():
+            problems.append(f"トピックが見つからない: {t}")
+            continue
+        s_raw = t_real / "sources"
+        if os.path.islink(s_raw):
+            problems.append(f"トピック {t} の sources/ が symlink（境界外防止のため参照しない）")
+            continue
+        s_real = real(s_raw)
+        if s_real.parent != t_real or not s_real.is_dir():
+            problems.append(f"トピック {t} に sources/ が無い")
+            continue
+        resolved[t] = s_real
+    return resolved, problems
 
 
 def _default_mode() -> int:
@@ -615,17 +681,27 @@ def vacuous(s) -> bool:
 class Analysis:
     """synthesis.json を検査した結果と、組み立てに要る検証済みの材料。検査は読み取り専用で、何も書かない"""
 
-    def __init__(self, data: dict, sources_real: Path | None, sources_label: str = "sources"):
+    def __init__(self, data: dict, sources_real: Path | None, sources_label: str = "sources",
+                 sources_map: dict[str, Path] | None = None, topic_errors: list[str] | None = None):
         self.data = data
         self.sources_real = sources_real
         self.sources_label = sources_label  # 読み物の末尾に出す、原文の置き場の名前（topic_dir からの相対）
-        self.sources_snapshot = sources_snapshot(sources_real)
+        self.sources_map = sources_map  # 横断モードのとき {topic_slug: sources_real}
+        self.topic_errors = list(topic_errors or [])
+        self.cross_topic = sources_map is not None
+        self.topics: tuple[str, ...] = tuple(sorted(sources_map)) if sources_map is not None else ()
+        self.category: str | None = None
+        self.sources_snapshot = (
+            sources_snapshot_multi(sources_map) if sources_map is not None else sources_snapshot(sources_real)
+        )
         self.errors: list[str] = []
         self.warnings: list[str] = []
         self.facts: dict[str, dict] = {}
         self.origins: dict[str, str] = {}
         self.verified: dict[str, bool] = {}
         self.context: dict[str, tuple[list[str], int]] = {}
+        self._fact_files: dict[str, Path] = {}
+        self._file_hashes: dict[Path, str] = {}
         self.preds: dict[str, dict] = {}
         self.pred_owner: dict[str, str] = {}  # 予測の ID → それを持つ枠組みの ID
         self.allowed_terms: tuple[str, ...] = ()
@@ -729,6 +805,22 @@ class Analysis:
                 self.allowed_terms = tuple(dict.fromkeys(t.strip() for t in allowed))
             else:
                 self.err(1, "allowed_terms", "40 字以内の空でない文字列の配列（50 件まで）である必要がある")
+        topics_val = d.get("topics")
+        if topics_val is not None:
+            if not isinstance(topics_val, list) or not topics_val or len(topics_val) > 50 or not all(valid_slug(t) and t not in RESERVED_SLUGS for t in topics_val):
+                self.err(1, "topics", "安全なトピック名の配列（1〜50 件、予約名除く）である必要がある")
+            elif len(set(topics_val)) != len(topics_val):
+                self.err(1, "topics", "トピック名が重複している")
+            elif not self.cross_topic:
+                self.err(1, "topics", "複数トピック横断（topics 指定）では --research-dir を指定する必要がある")
+        cat_val = d.get("category")
+        if cat_val is not None:
+            if valid_slug(cat_val):
+                self.category = cat_val
+            else:
+                self.err(1, "category", "安全なカテゴリ識別子である必要がある")
+        for msg in self.topic_errors:
+            self.err(2, "topics", msg)
         for i, q in enumerate(d.get("naive_questions") if isinstance(d.get("naive_questions"), list) else []):
             if not (is_text(q) or (isinstance(q, dict) and is_text(q.get("question")))):
                 self.err(1, f"naive_questions[{i}]", "文字列か、question を持つオブジェクトである必要がある")
@@ -764,7 +856,7 @@ class Analysis:
         items = self._items(d, "facts", 2)
         if isinstance(d.get("facts"), list) and not d["facts"]:
             self.err(2, "facts", "1 件以上必要（原文の裏づけが無い統合は出さない）")
-        if items and self.sources_real is None:
+        if items and not self.cross_topic and self.sources_real is None:
             self.err(2, "sources", "sources ディレクトリが無い（原文の照合ができない）")
         for i, f in items:
             where = f"facts[{i}]"
@@ -788,15 +880,47 @@ class Analysis:
             if f.get("url") is not None and not link_url(f.get("url")):
                 self.err(1, where, "url は http(s) のリンクである必要がある")
             self.verified[fid] = self._verify_fact(fid, f.get("quote"))
+        # 横断モードでは、複数トピック（別のファイルパス）に同じ原文ファイルが複製されていても独立系統に水増ししない
+        if self.cross_topic:
+            by_hash: dict[str, tuple[str, Path, str]] = {}
+            for fid in sorted(self._fact_files, key=lambda x: int(x[1:])):
+                path = self._fact_files[fid]
+                if path not in self._file_hashes:
+                    try:
+                        self._file_hashes[path] = _file_sha256(path)
+                    except OSError:
+                        continue
+                h = self._file_hashes[path]
+                cur_orig = self.origins.get(fid, UNKNOWN)
+                if h in by_hash:
+                    first_fid, first_path, first_orig = by_hash[h]
+                    # 同一ファイル内の複数引用（サーベイ論文から別々の一次出典を引く等）は正当なため、別ファイル複製だけ統合する
+                    if path != first_path and cur_orig != first_orig and first_orig != UNKNOWN:
+                        self.origins[fid] = first_orig
+                        self.warn(3, f"facts[{fid}]",
+                                  f"別トピックの {first_fid} と同一内容の原文ファイルだが origin が異なるため同じ出典系統として数えた")
+                else:
+                    by_hash[h] = (fid, path, cur_orig)
 
     def _verify_fact(self, fid: str, q) -> bool:
         where = f"facts[{fid}].quote"
         if not isinstance(q, dict):
             self.err(2, where, "オブジェクトである必要がある")
             return False
-        if self.sources_real is None:
-            return False
-        path, why = resolve_source(self.sources_real, q.get("file"))
+        if self.cross_topic:
+            assert self.sources_map is not None
+            topic = q.get("topic")
+            if topic is None and len(self.sources_map) == 1:
+                topic = next(iter(self.sources_map))
+            if not isinstance(topic, str) or topic not in self.sources_map:
+                self.err(2, where, f"横断モードでは宣言済み topics に含まれる topic が必要（{topic!r}）")
+                return False
+            src_root = self.sources_map[topic]
+        else:
+            if self.sources_real is None:
+                return False
+            src_root = self.sources_real
+        path, why = resolve_source(src_root, q.get("file"))
         if path is None:
             self.err(2, where, f"file が使えない: {why}（{q.get('file')!r}）")
             return False
@@ -812,6 +936,7 @@ class Analysis:
                 self.minus_hint = True
             return False
         self.context[fid] = (ctx, c0)
+        self._fact_files[fid] = path
         return True
 
     # 検査3: 理論の枠組みと予測
@@ -1155,12 +1280,25 @@ def _fid_list(a: Analysis, fids) -> str:
     return "、".join(fids) if fids else "（なし）"
 
 
+def _quote_loc(a: Analysis, q: dict) -> str:
+    prefix = ""
+    if a.cross_topic:
+        topic = q.get("topic") or (a.topics[0] if len(a.topics) == 1 else "")
+        if topic:
+            prefix = f"{topic}/"
+    return f"{prefix}{q['file']}:{q['line']}" + (f"-{q['end']}" if q.get("end") else "")
+
+
 def render_md(a: Analysis) -> str:
     d, rep = a.data, a.data["report"]
     solo_steps, solo_insights = a.single_steps(), a.single_insights()
-    out = [f"# {_line(d['title'])}", "",
-           f"調査日: {d['date']} ／ 対象期間: {_line(d['period'])} ／ プロファイル: {d['profile']} ／ "
-           f"中心の機構: {_line(d['thesis']['core_mechanism'])}", "", "## 要約", "",
+    meta_parts = [f"調査日: {d['date']}", f"対象期間: {_line(d['period'])}", f"プロファイル: {d['profile']}"]
+    if a.topics:
+        meta_parts.append(f"対象トピック: {', '.join(a.topics)}")
+    if a.category:
+        meta_parts.append(f"カテゴリ: {a.category}")
+    meta_parts.append(f"中心の機構: {_line(d['thesis']['core_mechanism'])}")
+    out = [f"# {_line(d['title'])}", "", " ／ ".join(meta_parts), "", "## 要約", "",
            f"結論: {md_safe(rep['summary']['answer'].strip())}", ""]
     for p in rep["summary"]["key_points"]:
         out.append(f"- {_line(p)}")
@@ -1220,7 +1358,7 @@ def render_md(a: Analysis) -> str:
     for fid in sorted(a.facts, key=lambda x: int(x[1:])):
         f = a.facts[fid]
         q = f["quote"]
-        loc = f"{q['file']}:{q['line']}" + (f"-{q['end']}" if q.get("end") else "")
+        loc = _quote_loc(a, q)
         out.append(f"| {fid} | {_cell(f['claim'])} | {_cell(a.origins[fid])} | {f['source_type']} | {_cell(loc)}（照合済み） |")
     audit = d["audit"]
     out += ["", "### D. 独立監査ログ", "", f"- 監査の文脈: {audit['auditor_context']}"]
@@ -1419,7 +1557,7 @@ def _quote_html(a: Analysis, fid: str) -> str:
     f, (ctx, c0) = a.facts[fid], a.context[fid]
     q = f["quote"]
     last = q["line"] if q.get("end") is None else q["end"]
-    loc = f"{q['file']}:{q['line']}" + (f"-{q['end']}" if q.get("end") else "")
+    loc = _quote_loc(a, q)
     hit = range(q["line"], last + 1)
     # 原文の行には、見えない制御・Bidi の上書きが混じりうる（表示と実体がずれる）。\uXXXX の文字にして出す
     lines = "".join(f'<span class="{"hit" if c0 + i in hit else ""}"><b>{c0 + i}</b> {_esc(visible(t, keep_tab=True))}</span>'
@@ -1440,9 +1578,14 @@ def render_html(a: Analysis) -> str:
     notes, seen = a.footnotes, set()
     solo_steps, solo_insights = a.single_steps(), a.single_insights()
     solo = '<span class="solo">単独出典</span>'
+    extra_dl = ""
+    if a.topics:
+        extra_dl += f'<dt>対象トピック</dt><dd>{_esc(", ".join(a.topics))}</dd>'
+    if a.category:
+        extra_dl += f'<dt>カテゴリ</dt><dd>{_esc(a.category)}</dd>'
     body = [f'<section class="sheet"><h1>{_esc(d["title"])}</h1><dl class="meta">'
             f'<dt>調査日</dt><dd>{_esc(d["date"])}</dd><dt>対象期間</dt><dd>{_esc(d["period"])}</dd>'
-            f'<dt>プロファイル</dt><dd>{_esc(d["profile"])}</dd><dt>中心の機構</dt><dd>{_esc(d["thesis"]["core_mechanism"])}</dd></dl>'
+            f'<dt>プロファイル</dt><dd>{_esc(d["profile"])}</dd>{extra_dl}<dt>中心の機構</dt><dd>{_esc(d["thesis"]["core_mechanism"])}</dd></dl>'
             f'<h2>要約</h2><div class="lead">{_paragraph(rep["summary"]["answer"], notes, seen)}</div><ul>'
             + "".join(f"<li>{_paragraph(p, notes, seen)[3:-4]}</li>" for p in rep["summary"]["key_points"]) + "</ul>"]
     if rep["summary"].get("next"):
@@ -1486,7 +1629,7 @@ def render_html(a: Analysis) -> str:
         f = a.facts[fid]
         q = f["quote"]
         origins.append([_esc(fid), _esc(f["claim"]), _esc(a.origins[fid]), _esc(f["source_type"]),
-                        _esc(f"{q['file']}:{q['line']}" + (f"-{q['end']}" if q.get("end") else "")) + "（照合済み）"])
+                        _esc(_quote_loc(a, q)) + "（照合済み）"])
     audit = d["audit"]
     findings = "".join(
         "<li>" + (_esc(f) if isinstance(f, str) else _esc(f.get("id") or "指摘") + "：" + _esc(f["finding"])
@@ -1501,31 +1644,212 @@ def render_html(a: Analysis) -> str:
         '<details class="app"><summary>C. 出典系統と原文行の対応表</summary>'
         + _table(["事実", "内容", "出典系統", "種別", "原文の行"], origins) + "</details>"
         f'<details class="app"><summary>D. 独立監査ログ</summary><p>監査の文脈: {_esc(audit["auditor_context"])}</p><ul>{findings}</ul></details></section>')
-    body.append(f"<footer>imogui が、原文の照合を通った統合から組んだページ。原文はこのページと同じ場所の "
-                f"{_esc(visible(a.sources_label))}/ にある。</footer>")
+    if a.cross_topic:
+        footer_loc = f"原文は対象トピック（{_esc(', '.join(a.topics))}）の各 sources/ にある。"
+    else:
+        footer_loc = f"原文はこのページと同じ場所の {_esc(visible(a.sources_label))}/ にある。"
+    body.append(f"<footer>imogui が、原文の照合を通った統合から組んだページ。{footer_loc}</footer>")
     digest = "'sha256-" + base64.b64encode(hashlib.sha256(PAGE_SCRIPT.encode()).digest()).decode() + "'"
     icon = _data_uri("favicon")
     snap_meta = (f'<meta name="imogui-sources-snapshot" content="{_esc(a.sources_snapshot)}">'
                  if a.sources_snapshot else "")
+    topics_meta = f'<meta name="imogui-topics" content="{_esc(",".join(a.topics))}">' if a.topics else ""
+    cat_meta = f'<meta name="imogui-category" content="{_esc(a.category)}">' if a.category else ""
     head = (f'<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             f'<meta http-equiv="Content-Security-Policy" content="{CSP_BASE}; script-src {digest}">'
-            f'<meta name="format-detection" content="telephone=no">{snap_meta}'
+            f'<meta name="format-detection" content="telephone=no">{snap_meta}{topics_meta}{cat_meta}'
             + (f'<link rel="icon" type="image/png" href="{icon}">' if icon else "")
             + f"<title>{_esc(d['title'])}</title>{FONT_LINK}<style>{_css()}</style>")
     return f'<!doctype html>\n<html lang="ja"><head>{head}</head>\n<body><main>\n' + "\n".join(body) + f"\n</main><script>{PAGE_SCRIPT}</script></body></html>\n"
 
 
 # --- CLI -----------------------------------------------------------------------
-def skeleton() -> dict:
+def skeleton(topics: list[str] | None = None, category: str | None = None) -> dict:
     """init が書く最小の骨組み。空欄のままなら check は FAIL する（埋めてから通す）"""
-    return {
+    sk: dict = {
         "schema_version": SCHEMA_VERSION, "title": "", "question": "", "profile": "standard",
         "date": datetime.date.today().isoformat(), "period": "",
+    }
+    if topics:
+        sk["topics"] = list(topics)
+    if category:
+        sk["category"] = category
+    sk.update({
         "thesis": {"statement": "", "core_mechanism": ""},
         "naive_questions": [], "frameworks": [], "facts": [], "insights": [], "assumptions": [], "steps": [],
         "audit": {"auditor_context": "", "findings": []},
         "report": {"summary": {"answer": "", "key_points": [], "next": []}, "sections": [], "footnotes": [], "topic_coverage": []},
+    })
+    return sk
+
+
+# --- 第2層: shelf.json（論理階層フォルダリング）と catalog（使い回し確認） -------------
+def _research_root(path_arg: str) -> Path:
+    root = Path(path_arg)
+    if not root.is_dir():
+        raise CliError(f"research_dir が無い: {path_arg}")
+    return real(root)
+
+
+def _shelf_path(research_real: Path) -> Path:
+    raw = research_real / SHELF_FILENAME
+    if os.path.islink(raw):
+        raise CliError(f"{SHELF_FILENAME} が symlink（リンク先には読み書きしない）")
+    resolved = real(raw)
+    if resolved.parent != research_real or resolved.is_dir():
+        raise CliError(f"{SHELF_FILENAME} のパスが使えない")
+    return raw
+
+
+def _validate_shelf(data: dict) -> dict:
+    if not isinstance(data, dict) or data.get("schema_version") != SHELF_VERSION or type(data.get("schema_version")) is not int:
+        raise CliError(f"{SHELF_FILENAME} の schema_version は {SHELF_VERSION}（整数）である必要がある")
+    cats = data.get("categories")
+    if not isinstance(cats, dict):
+        raise CliError(f"{SHELF_FILENAME} の categories はオブジェクトである必要がある")
+    cleaned: dict[str, dict] = {}
+    for cid, entry in cats.items():
+        if not valid_slug(cid):
+            raise CliError(f"{SHELF_FILENAME}: カテゴリ ID が使えない: {cid!r}")
+        if not isinstance(entry, dict) or not is_text(entry.get("name")) or unsafe_text(entry["name"]):
+            raise CliError(f"{SHELF_FILENAME}: categories[{cid}].name が不正")
+        parent = entry.get("parent")
+        if parent is not None and not valid_slug(parent):
+            raise CliError(f"{SHELF_FILENAME}: categories[{cid}].parent が不正")
+        summary = entry.get("summary", "")
+        if not isinstance(summary, str) or unsafe_text(summary):
+            raise CliError(f"{SHELF_FILENAME}: categories[{cid}].summary が不正")
+        topics = entry.get("topics", [])
+        if not isinstance(topics, list) or not all(valid_slug(t) and t not in RESERVED_SLUGS for t in topics):
+            raise CliError(f"{SHELF_FILENAME}: categories[{cid}].topics が不正")
+        insights = entry.get("insights", [])
+        if not isinstance(insights, list) or not all(valid_slug(i) for i in insights):
+            raise CliError(f"{SHELF_FILENAME}: categories[{cid}].insights が不正")
+        cleaned[cid] = {
+            "name": entry["name"].strip(),
+            "parent": parent,
+            "summary": summary.strip(),
+            "topics": list(dict.fromkeys(topics)),
+            "insights": list(dict.fromkeys(insights)),
+        }
+    # 存在しない親と循環参照を拒否する（親→子の木構造を保証）
+    for cid, entry in cleaned.items():
+        if entry["parent"] is not None and entry["parent"] not in cleaned:
+            raise CliError(f"{SHELF_FILENAME}: categories[{cid}].parent {entry['parent']!r} が存在しない")
+        seen = {cid}
+        cur = entry["parent"]
+        while cur is not None:
+            if cur in seen:
+                raise CliError(f"{SHELF_FILENAME}: カテゴリ {cid} の親参照が循環している")
+            seen.add(cur)
+            cur = cleaned[cur]["parent"]
+    return {"schema_version": SHELF_VERSION, "categories": cleaned}
+
+
+def load_shelf(research_real: Path, *, required: bool = False) -> dict:
+    path = _shelf_path(research_real)
+    if not path.is_file():
+        if required:
+            raise CliError(f"{SHELF_FILENAME} が無い（先に shelf init を実行）")
+        return {"schema_version": SHELF_VERSION, "categories": {}}
+    return _validate_shelf(load_synthesis(path))
+
+
+def list_research_topics(research_real: Path) -> list[str]:
+    """research_real 直下の調査トピック名一覧（隠しフォルダ・symlink・insights/ を除く）。"""
+    out = []
+    for p in sorted(research_real.iterdir()):
+        if p.name.startswith(".") or p.name in RESERVED_SLUGS or os.path.islink(p):
+            continue
+        if p.is_dir() and valid_slug(p.name):
+            out.append(p.name)
+    return out
+
+
+def _insight_meta_from_html(path: Path) -> tuple[str | None, list[str]]:
+    if os.path.islink(path) or not path.is_file():
+        return None, []
+    try:
+        with io.FileIO(path, "rb") as f:
+            head = f.read(8192).decode("utf-8", errors="replace")
+    except OSError:
+        return None, []
+    sm = SNAPSHOT_META_RE.search(head)
+    tm = TOPICS_META_RE.search(head)
+    topics = [t for t in (tm.group(1).split(",") if tm and tm.group(1) else []) if valid_slug(t)]
+    return (sm.group(1) if sm else None), topics
+
+
+def collect_catalog(research_real: Path) -> dict:
+    """既存の全 imogui 洞察と shelf.json の階層カテゴリ・未分類トピックを集計する（Step 0 の使い回し確認用）。"""
+    shelf = load_shelf(research_real, required=False)
+    all_topics = list_research_topics(research_real)
+    assigned: set[str] = set()
+    for c in shelf["categories"].values():
+        assigned.update(c["topics"])
+    unassigned = [t for t in all_topics if t not in assigned]
+
+    insights: list[dict] = []
+    # 1) <research_dir>/insights/<slug>/（横断・親カテゴリの洞察）
+    ins_root = research_real / INSIGHTS_DIRNAME
+    if ins_root.is_dir() and not os.path.islink(ins_root):
+        for d in sorted(ins_root.iterdir()):
+            if d.name.startswith(".") or os.path.islink(d) or not d.is_dir() or not valid_slug(d.name):
+                continue
+            synth_p = d / "synthesis.json"
+            html_p = d / "insight.html"
+            if not (synth_p.is_file() or html_p.is_file()):
+                continue
+            entry = _catalog_entry(research_real, d, d.name, f"{INSIGHTS_DIRNAME}/{d.name}", cross=True)
+            insights.append(entry)
+    # 2) <research_dir>/<topic>/insight.html（単一トピック直下）
+    for t in all_topics:
+        d = research_real / t
+        if (d / "insight.html").is_file() and not os.path.islink(d / "insight.html"):
+            insights.append(_catalog_entry(research_real, d, t, t, cross=False))
+    return {
+        "research_dir": str(research_real),
+        "insights": insights,
+        "categories": shelf["categories"],
+        "topic_count": len(all_topics),
+        "unassigned_topics": unassigned,
     }
+
+
+def _catalog_entry(research_real: Path, d: Path, slug: str, location: str, *, cross: bool) -> dict:
+    meta: dict = {"slug": slug, "location": location, "cross_topic": cross,
+                  "title": "", "question": "", "thesis": "", "date": "", "category": None,
+                  "topics": [] if cross else [slug], "has_html": (d / "insight.html").is_file() and not os.path.islink(d / "insight.html"),
+                  "stale": False, "missing_topics": []}
+    synth_p = d / "synthesis.json"
+    if synth_p.is_file() and not os.path.islink(synth_p):
+        try:
+            sdata = load_synthesis(synth_p)
+            meta["title"] = sdata.get("title", "") if isinstance(sdata.get("title"), str) else ""
+            meta["question"] = sdata.get("question", "") if isinstance(sdata.get("question"), str) else ""
+            th = sdata.get("thesis")
+            if isinstance(th, dict) and isinstance(th.get("statement"), str):
+                meta["thesis"] = th["statement"]
+            meta["date"] = sdata.get("date", "") if isinstance(sdata.get("date"), str) else ""
+            if valid_slug(sdata.get("category")):
+                meta["category"] = sdata["category"]
+            if cross and isinstance(sdata.get("topics"), list):
+                meta["topics"] = [t for t in sdata["topics"] if valid_slug(t) and t not in RESERVED_SLUGS]
+        except CliError:
+            pass
+    snap, html_topics = _insight_meta_from_html(d / "insight.html")
+    if cross and not meta["topics"] and html_topics:
+        meta["topics"] = html_topics
+    if snap:
+        if snap.startswith("v2:") and meta["topics"]:
+            smap, probs = resolve_topic_sources(research_real, meta["topics"])
+            meta["missing_topics"] = [t for t in meta["topics"] if t not in smap]
+            if probs or sources_snapshot_multi(smap) != snap:
+                meta["stale"] = True
+        elif snap.startswith("v1:") and not cross:
+            if sources_snapshot(d / "sources") != snap:
+                meta["stale"] = True
+    return meta
 
 
 class ArgError(Exception):
@@ -1551,14 +1875,41 @@ def build_parser(json_errors: bool = False) -> argparse.ArgumentParser:
     init = sub.add_parser("init", allow_abbrev=False, help="最小の synthesis.json の骨組みを書く", json_errors=json_errors)
     init.add_argument("topic_dir")
     init.add_argument("--synthesis", help="書き出し先（既定は <topic_dir>/synthesis.json。topic_dir の内側だけ）")
+    init.add_argument("--topics", nargs="+", help="複数トピック横断モードの対象トピック一覧")
+    init.add_argument("--category", help="紐づけるカテゴリ ID（shelf.json のカテゴリ）")
     init.add_argument("--force", action="store_true", help="既にあるファイルを上書きする")
     for name, helptext in (("check", "検査だけをする（何も書かない）"), ("build", "検査に通れば insight.md と insight.html を書く")):
         p = sub.add_parser(name, allow_abbrev=False, help=helptext, json_errors=json_errors)
         p.add_argument("topic_dir")
         p.add_argument("--synthesis", help="既定は <topic_dir>/synthesis.json")
         p.add_argument("--sources", help="原文の置き場。既定は <topic_dir>/sources")
+        p.add_argument("--research-dir", help="複数トピック横断モードで各トピックの sources/ を引く調査置き場")
         p.add_argument("--strict", action="store_true", help="警告も FAIL にする")
         p.add_argument("--json", action="store_true", help="結果を JSON で標準出力へ出す")
+    cat = sub.add_parser("catalog", allow_abbrev=False, help="既存の洞察レポートと階層カテゴリを一覧表示（使い回し確認用）", json_errors=json_errors)
+    cat.add_argument("research_dir")
+    cat.add_argument("--json", action="store_true", help="結果を JSON で標準出力へ出す")
+    sh = sub.add_parser("shelf", allow_abbrev=False, help="階層カテゴリ棚（shelf.json）を管理する", json_errors=json_errors)
+    sh_sub = sh.add_subparsers(dest="shelf_command", required=True)
+    sh_init = sh_sub.add_parser("init", allow_abbrev=False, help="空の shelf.json を作る", json_errors=json_errors)
+    sh_init.add_argument("research_dir")
+    sh_init.add_argument("--force", action="store_true", help="既にある shelf.json を上書きする")
+    sh_set = sh_sub.add_parser("set", allow_abbrev=False, help="カテゴリを作成・更新する（親の付け替え・トピック追加含む）", json_errors=json_errors)
+    sh_set.add_argument("research_dir")
+    sh_set.add_argument("category_id")
+    sh_set.add_argument("--name", help="カテゴリの表示名（新規作成時は必須）")
+    sh_set.add_argument("--parent", help="親カテゴリ ID（'none' か空文字で最上位に戻す）")
+    sh_set.add_argument("--summary", help="カテゴリの1行説明")
+    sh_set.add_argument("--add-topic", action="append", default=[], help="所属させるトピック名（複数指定可）")
+    sh_set.add_argument("--remove-topic", action="append", default=[], help="外すトピック名（複数指定可）")
+    sh_set.add_argument("--add-insight", action="append", default=[], help="紐づける洞察スラッグ（複数指定可）")
+    sh_set.add_argument("--remove-insight", action="append", default=[], help="外す洞察スラッグ（複数指定可）")
+    sh_rm = sh_sub.add_parser("remove", allow_abbrev=False, help="カテゴリを削除する", json_errors=json_errors)
+    sh_rm.add_argument("research_dir")
+    sh_rm.add_argument("category_id")
+    sh_tree = sh_sub.add_parser("tree", allow_abbrev=False, help="階層カテゴリと未分類トピックを表示する", json_errors=json_errors)
+    sh_tree.add_argument("research_dir")
+    sh_tree.add_argument("--json", action="store_true", help="結果を JSON で標準出力へ出す")
     return parser
 
 
@@ -1609,6 +1960,18 @@ def _emit(args, analysis: Analysis, strict: bool, written: list[str] | None = No
 
 
 def _analyze(args) -> tuple[Analysis, Path]:
+    if getattr(args, "research_dir", None) and getattr(args, "sources", None):
+        raise CliError("--research-dir と --sources は同時に指定できない")
+    if getattr(args, "research_dir", None):
+        topic_real, synth, _ = _paths(args, sources=False)
+        research_real = _research_root(args.research_dir)
+        data = load_synthesis(synth)
+        raw_topics = data.get("topics")
+        if not isinstance(raw_topics, list) or not raw_topics:
+            raise CliError("--research-dir を使う横断モードでは synthesis.json に topics（1件以上の配列）が必要")
+        valid_list = [t for t in raw_topics if isinstance(t, str)]
+        smap, probs = resolve_topic_sources(research_real, valid_list)
+        return Analysis(data, None, "sources", sources_map=smap, topic_errors=probs).run(), topic_real
     topic_real, synth, src = _paths(args, sources=True)
     data = load_synthesis(synth)
     label = src.relative_to(topic_real).as_posix() if src is not None else "sources"
@@ -1636,8 +1999,14 @@ def cmd_init(args) -> int:
         raise CliError("書き出し先がディレクトリ")
     if os.path.lexists(synth) and not args.force:
         raise CliError(f"{synth.name} が既にある（上書きするなら --force）")
+    if args.topics:
+        bad = [t for t in args.topics if not valid_slug(t) or t in RESERVED_SLUGS]
+        if bad:
+            raise CliError(f"--topics に使えない名前がある: {', '.join(bad)}")
+    if args.category and not valid_slug(args.category):
+        raise CliError(f"--category の識別子が使えない: {args.category!r}")
     topic.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(skeleton(), ensure_ascii=False, indent=2) + "\n"
+    text = json.dumps(skeleton(topics=args.topics, category=args.category), ensure_ascii=False, indent=2) + "\n"
     if args.force:
         write_atomic_pair([(synth, text)])
     else:
@@ -1671,12 +2040,141 @@ def cmd_build(args) -> int:
     return 0
 
 
+def cmd_catalog(args) -> int:
+    research_real = _research_root(args.research_dir)
+    cat = collect_catalog(research_real)
+    if args.json:
+        print(json.dumps(cat, ensure_ascii=False, indent=2))
+        return 0
+    print(f"洞察レポート: {len(cat['insights'])} 件 ／ カテゴリ: {len(cat['categories'])} 件 ／ "
+          f"全トピック: {cat['topic_count']} 件（未分類 {len(cat['unassigned_topics'])} 件）")
+    for it in cat["insights"]:
+        mark = " [原文更新]" if it["stale"] else ""
+        tp = f" topics={','.join(it['topics'])}" if it["cross_topic"] else ""
+        cg = f" cat={it['category']}" if it["category"] else ""
+        print(f"- {it['location']}: {it['title'] or '(題なし)'}{cg}{tp}{mark}")
+        if it["question"]:
+            print(f"    問い: {it['question']}")
+    return 0
+
+
+def cmd_shelf(args) -> int:
+    research_real = _research_root(args.research_dir)
+    sub = args.shelf_command
+    if sub == "init":
+        path = _shelf_path(research_real)
+        if os.path.lexists(path) and not args.force:
+            raise CliError(f"{SHELF_FILENAME} が既にある（上書きするなら --force）")
+        text = json.dumps({"schema_version": SHELF_VERSION, "categories": {}}, ensure_ascii=False, indent=2) + "\n"
+        if args.force:
+            write_atomic_pair([(path, text)])
+        else:
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666)
+            except FileExistsError as e:
+                raise CliError(f"{SHELF_FILENAME} が既にある（上書きするなら --force）") from e
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        print(f"→ {path}")
+        return 0
+
+    if sub == "set":
+        cid = args.category_id
+        if not valid_slug(cid):
+            raise CliError(f"カテゴリ ID が使えない: {cid!r}")
+        shelf = load_shelf(research_real, required=False)
+        cats = shelf["categories"]
+        existing = cats.get(cid)
+        if existing is None and not is_text(args.name):
+            raise CliError("新規カテゴリの作成には --name が必要")
+        entry = dict(existing) if existing else {"name": "", "parent": None, "summary": "", "topics": [], "insights": []}
+        if args.name is not None:
+            entry["name"] = args.name.strip()
+        if args.parent is not None:
+            entry["parent"] = None if args.parent in ("", "none", "null") else args.parent
+        if args.summary is not None:
+            entry["summary"] = args.summary.strip()
+        topics = list(entry["topics"])
+        for t in args.add_topic:
+            if not valid_slug(t) or t in RESERVED_SLUGS:
+                raise CliError(f"トピック名が使えない: {t!r}")
+            t_raw = research_real / t
+            if os.path.islink(t_raw) or not t_raw.is_dir():
+                raise CliError(f"トピックが見つからない: {t}")
+            if t not in topics:
+                topics.append(t)
+        for t in args.remove_topic:
+            topics = [x for x in topics if x != t]
+        entry["topics"] = topics
+        insights = list(entry["insights"])
+        for ins in args.add_insight:
+            if not valid_slug(ins):
+                raise CliError(f"洞察スラッグが使えない: {ins!r}")
+            if ins not in insights:
+                insights.append(ins)
+        for ins in args.remove_insight:
+            insights = [x for x in insights if x != ins]
+        entry["insights"] = insights
+        cats[cid] = entry
+        validated = _validate_shelf({"schema_version": SHELF_VERSION, "categories": cats})
+        path = _shelf_path(research_real)
+        write_atomic_pair([(path, json.dumps(validated, ensure_ascii=False, indent=2) + "\n")])
+        print(f"→ {path} ({cid}: {entry['name']}, topics={len(entry['topics'])}, insights={len(entry['insights'])})")
+        return 0
+
+    if sub == "remove":
+        cid = args.category_id
+        shelf = load_shelf(research_real, required=True)
+        cats = shelf["categories"]
+        if cid not in cats:
+            raise CliError(f"カテゴリが見つからない: {cid}")
+        children = [k for k, v in cats.items() if v["parent"] == cid]
+        if children:
+            raise CliError(f"子カテゴリ（{', '.join(children)}）が残っているため削除できない。先に親を付け替える")
+        del cats[cid]
+        path = _shelf_path(research_real)
+        write_atomic_pair([(path, json.dumps(shelf, ensure_ascii=False, indent=2) + "\n")])
+        print(f"→ {path} ({cid} を削除)")
+        return 0
+
+    if sub == "tree":
+        shelf = load_shelf(research_real, required=False)
+        cats = shelf["categories"]
+        all_topics = list_research_topics(research_real)
+        assigned = {t for c in cats.values() for t in c["topics"]}
+        unassigned = [t for t in all_topics if t not in assigned]
+        if args.json:
+            print(json.dumps({"categories": cats, "unassigned_topics": unassigned}, ensure_ascii=False, indent=2))
+            return 0
+        children_map: dict[str | None, list[str]] = {}
+        for k, v in cats.items():
+            children_map.setdefault(v["parent"], []).append(k)
+
+        def walk(parent_id: str | None, depth: int) -> None:
+            for k in sorted(children_map.get(parent_id, [])):
+                c = cats[k]
+                pad = "  " * depth
+                ins_s = f" insights={len(c['insights'])}" if c["insights"] else ""
+                print(f"{pad}- {c['name']} ({k}) [topics={len(c['topics'])}{ins_s}]" + (f" — {c['summary']}" if c["summary"] else ""))
+                walk(k, depth + 1)
+
+        if cats:
+            walk(None, 0)
+        else:
+            print("（カテゴリ未登録）")
+        print(f"未分類トピック: {len(unassigned)} 件")
+        return 0
+
+    raise CliError(f"未対応の shelf コマンド: {sub}")
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     want_json = "--json" in argv
     try:
         args = build_parser(json_errors=want_json).parse_args(argv)
-        return {"init": cmd_init, "check": cmd_check, "build": cmd_build}[args.command](args)
+        handlers = {"init": cmd_init, "check": cmd_check, "build": cmd_build, "catalog": cmd_catalog, "shelf": cmd_shelf}
+        return handlers[args.command](args)
     except ArgError as e:
         msg = f"引数が正しくない: {e}"
     except CliError as e:

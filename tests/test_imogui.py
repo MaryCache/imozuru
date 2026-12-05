@@ -1457,6 +1457,150 @@ class PackagingTests(unittest.TestCase):
             self.assertTrue(snap3.startswith("v1:3:"))
             self.assertNotEqual(snap3, snap2)
 
+    def test_cross_topic_build_dedupe_v2_snapshot_and_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            research = Path(tmp) / "research"
+            ta = research / "topic-a"
+            tb = research / "topic-b"
+            (ta / "sources").mkdir(parents=True)
+            (tb / "sources").mkdir(parents=True)
+            (ta / "sources" / "a.md").write_text(SOURCE_A, encoding="utf-8")
+            (tb / "sources" / "b.txt").write_text(SOURCE_B, encoding="utf-8")
+            ins_dir = research / "insights" / "cross-demo"
+
+            # 1) init --topics --category
+            rc, out, err = Cli.run("init", str(ins_dir), "--topics", "topic-a", "topic-b", "--category", "visual")
+            self.assertEqual(rc, 0, out + err)
+            sk = json.loads((ins_dir / "synthesis.json").read_text(encoding="utf-8"))
+            self.assertEqual(sk["topics"], ["topic-a", "topic-b"])
+            self.assertEqual(sk["category"], "visual")
+
+            # 2) 横断 build --research-dir --strict --json
+            data = base()
+            data["topics"] = ["topic-a", "topic-b"]
+            data["category"] = "visual"
+            data["facts"][0]["quote"]["topic"] = "topic-a"
+            data["facts"][1]["quote"]["topic"] = "topic-a"
+            data["facts"][2]["quote"]["topic"] = "topic-b"
+            (ins_dir / "synthesis.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            rc, out, err = Cli.run("build", str(ins_dir), "--research-dir", str(research), "--strict", "--json")
+            self.assertEqual(rc, 0, out + err)
+            payload = json.loads(out)
+            self.assertRegex(payload["stats"]["sources_snapshot"], r"^v2:2:2:[0-9a-f]{16}$")
+            html_text = (ins_dir / "insight.html").read_text(encoding="utf-8")
+            self.assertIn(f'content="{payload["stats"]["sources_snapshot"]}"', html_text)
+            self.assertIn('<meta name="imogui-topics" content="topic-a,topic-b">', html_text)
+            self.assertIn('<meta name="imogui-category" content="visual">', html_text)
+            self.assertIn("topic-a/a.md:2", html_text)
+            self.assertIn("topic-b/b.txt:1", html_text)
+
+            # 3) --research-dir 無しで topics 指定は FAIL
+            rc, out, _ = Cli.run("check", str(ins_dir), "--json")
+            self.assertEqual(rc, 1)
+            self.assertIn("--research-dir", out)
+
+            # 4) --research-dir と --sources 併用は終了コード 2
+            rc, _, _ = Cli.run("check", str(ins_dir), "--research-dir", str(research), "--sources", str(ins_dir / "s"), "--json")
+            self.assertEqual(rc, 2)
+
+            # 5) 複数トピック時に quote.topic 欠落・未宣言トピックは FAIL
+            bad = copy.deepcopy(data)
+            del bad["facts"][0]["quote"]["topic"]
+            (ins_dir / "synthesis.json").write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+            rc, out, _ = Cli.run("check", str(ins_dir), "--research-dir", str(research), "--json")
+            self.assertEqual(rc, 1)
+            self.assertIn("topic が必要", out)
+
+            # 6) 2 トピックに同じ原文ファイル（同一 sha256）があり別 origin を付けても同一系統へ重複排除＋警告
+            (tb / "sources" / "dup-a.md").write_text(SOURCE_A, encoding="utf-8")
+            dup = copy.deepcopy(data)
+            dup["facts"][2]["origin"] = "https://mirror.example.net/copy"
+            dup["facts"][2]["quote"] = {"topic": "topic-b", "file": "dup-a.md", "line": 2,
+                                        "text": "装置Xは電源を入れてから約30秒で安定する。"}
+            (ins_dir / "synthesis.json").write_text(json.dumps(dup, ensure_ascii=False), encoding="utf-8")
+            rc, out, _ = Cli.run("check", str(ins_dir), "--research-dir", str(research), "--json")
+            self.assertEqual(rc, 0, out)
+            res_dup = json.loads(out)
+            self.assertTrue(any("同一内容の原文ファイル" in w for w in res_dup["warnings"]))
+            # 3 系統ではなく 2 系統にまとまる（F1 と F3 が同一系統になる）
+            self.assertEqual(res_dup["stats"]["origins"], 2)
+
+            # 7) symlink トピックは拒否
+            outside = Path(tmp) / "outside-topic"
+            (outside / "sources").mkdir(parents=True)
+            (outside / "sources" / "x.md").write_text("secret\n", encoding="utf-8")
+            try:
+                (research / "sym-topic").symlink_to(outside, target_is_directory=True)
+                sym = copy.deepcopy(data)
+                sym["topics"] = ["topic-a", "sym-topic"]
+                (ins_dir / "synthesis.json").write_text(json.dumps(sym, ensure_ascii=False), encoding="utf-8")
+                rc, out, _ = Cli.run("check", str(ins_dir), "--research-dir", str(research), "--json")
+                self.assertEqual(rc, 1)
+                self.assertIn("symlink", out)
+            except OSError:
+                pass
+
+    def test_shelf_hierarchy_and_catalog_reuse_and_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            research = Path(tmp) / "research"
+            for name in ("t-illust", "t-logo", "t-unassigned"):
+                (research / name / "sources").mkdir(parents=True)
+                (research / name / "sources" / "a.md").write_text(SOURCE_A, encoding="utf-8")
+                (research / name / "sources" / "b.txt").write_text(SOURCE_B, encoding="utf-8")
+
+            # shelf init -> set (子を作成 -> あとからでかい親を上に置く -> 多重所属)
+            self.assertEqual(Cli.run("shelf", "init", str(research))[0], 0)
+            self.assertEqual(Cli.run("shelf", "set", str(research), "illust", "--name", "絵",
+                                     "--add-topic", "t-illust")[0], 0)
+            self.assertEqual(Cli.run("shelf", "set", str(research), "logo", "--name", "ロゴ",
+                                     "--add-topic", "t-logo", "--add-topic", "t-illust")[0], 0)
+            self.assertEqual(Cli.run("shelf", "set", str(research), "creative", "--name", "創作",
+                                     "--summary", "共通の表現原理")[0], 0)
+            self.assertEqual(Cli.run("shelf", "set", str(research), "illust", "--parent", "creative")[0], 0)
+            self.assertEqual(Cli.run("shelf", "set", str(research), "logo", "--parent", "creative")[0], 0)
+
+            # 循環参照は終了コード 2 で拒否
+            rc, _, err = Cli.run("shelf", "set", str(research), "creative", "--parent", "illust")
+            self.assertEqual(rc, 2)
+            self.assertIn("循環", err)
+            # 子が残る親カテゴリは削除不可
+            rc, _, err = Cli.run("shelf", "remove", str(research), "creative")
+            self.assertEqual(rc, 2)
+            self.assertIn("子カテゴリ", err)
+
+            # tree --json で階層と未分類トピックが確認できる
+            rc, out, err = Cli.run("shelf", "tree", str(research), "--json")
+            self.assertEqual(rc, 0, out + err)
+            tree = json.loads(out)
+            self.assertEqual(tree["categories"]["illust"]["parent"], "creative")
+            self.assertEqual(tree["unassigned_topics"], ["t-unassigned"])
+
+            # 横断洞察を作成し catalog で検出＋原文追加で stale=True を確認
+            ins_dir = research / "insights" / "visual-common"
+            ins_dir.mkdir(parents=True)
+            data = base()
+            data["topics"] = ["t-illust", "t-logo"]
+            data["category"] = "creative"
+            data["facts"][0]["quote"]["topic"] = "t-illust"
+            data["facts"][1]["quote"]["topic"] = "t-illust"
+            data["facts"][2]["quote"]["topic"] = "t-logo"
+            (ins_dir / "synthesis.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(Cli.run("build", str(ins_dir), "--research-dir", str(research), "--strict")[0], 0)
+            self.assertEqual(Cli.run("shelf", "set", str(research), "creative", "--add-insight", "visual-common")[0], 0)
+
+            rc, out, err = Cli.run("catalog", str(research), "--json")
+            self.assertEqual(rc, 0, out + err)
+            cat = json.loads(out)
+            self.assertEqual(len(cat["insights"]), 1)
+            self.assertEqual(cat["insights"][0]["location"], "insights/visual-common")
+            self.assertFalse(cat["insights"][0]["stale"])
+
+            # 材料トピックに原文追加 → catalog で stale=True
+            (research / "t-logo" / "sources" / "new.md").write_text("new info\n", encoding="utf-8")
+            rc, out, _ = Cli.run("catalog", str(research), "--json")
+            self.assertEqual(rc, 0)
+            self.assertTrue(json.loads(out)["insights"][0]["stale"])
+
     def test_no_personal_names_or_private_paths(self):
         banned = ["ca" + "che08", "かし" + "ぇ", "モ" + "ネ", "." + "claude", "/home/"]
         docs = [ROOT / "skills/imogui/SKILL.md", *sorted((ROOT / "skills/imogui/references").glob("*.md"))]

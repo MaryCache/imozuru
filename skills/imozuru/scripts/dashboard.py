@@ -63,8 +63,13 @@ SOURCE_ROW = re.compile(r"^\|(.+)\|\s*$", re.M)
 URL = re.compile(r"https?://[^\s|)>\]]+")
 # 日本語のフォルダ名を残しつつ、CSS の構文になる文字を一覧に入れない（2026-10-22 脆弱性レビュー）
 SLUG = re.compile(r"[\w-]+")
-# imogui.py が insight.html の <head> に埋め込む原文スナップショット（形式: v1:<本数>:<16桁hex>）
+INSIGHTS_DIRNAME = "insights"
+# imogui.py が insight.html の <head> に埋め込む原文スナップショット（単一: v1、横断: v2）
 SNAPSHOT_META = re.compile(r'<meta\s+name="imogui-sources-snapshot"\s+content="v1:(\d+):([0-9a-f]{16})"\s*/?>')
+SNAPSHOT_V2_META = re.compile(r'<meta\s+name="imogui-sources-snapshot"\s+content="v2:(\d+):(\d+):([0-9a-f]{16})"\s*/?>')
+TOPICS_META = re.compile(r'<meta\s+name="imogui-topics"\s+content="([^"]*)"\s*/?>')
+CATEGORY_META = re.compile(r'<meta\s+name="imogui-category"\s+content="([^"]*)"\s*/?>')
+HTML_TITLE_RE = re.compile(r"<title>([^<]+)</title>", re.I)
 
 
 def classify(reason: str) -> str:
@@ -238,12 +243,186 @@ def insight_snapshot(path: Path) -> tuple[int, str] | None:
 
 def stale_label(t: dict) -> str:
     """洞察レポート生成後に原文が変わったトピックに出す短い印。"""
+    if t.get("missing_topics"):
+        return "参照元不足"
     delta = t.get("insight_delta", 0)
     if delta > 0:
         return f"原文 +{delta}"
     if delta < 0:
         return f"原文 {delta}"
     return "原文変更"
+
+
+def sources_snapshot_multi(root: Path, topic_slugs: list[str]) -> tuple[int, str, list[str]]:
+    """複数トピック横断のスナップショット（imogui.py の sources_snapshot_multi と同一仕様）。"""
+    overall = hashlib.sha256()
+    total = 0
+    missing: list[str] = []
+    for slug in sorted(topic_slugs):
+        if not SLUG.fullmatch(slug) or slug == INSIGHTS_DIRNAME:
+            missing.append(slug)
+            continue
+        tdir = root / slug
+        sdir = tdir / "sources"
+        if tdir.is_symlink() or not tdir.is_dir() or sdir.is_symlink() or not sdir.is_dir():
+            missing.append(slug)
+            continue
+        cnt, hx = sources_snapshot(sdir)
+        total += cnt
+        overall.update(f"{slug}\0v1:{cnt}:{hx}\n".encode("utf-8"))
+    return total, overall.hexdigest()[:16], missing
+
+
+def load_shelf(root: Path) -> dict[str, dict]:
+    """第2層 shelf.json を安全に読む。ファイルが無い・壊れている・循環参照があるときは空辞書を返す。"""
+    path = root / "shelf.json"
+    if not topic_file(path):
+        return {}
+    try:
+        data = json.loads(read(path) or "null")
+    except ValueError:
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("categories"), dict):
+        return {}
+    cats: dict[str, dict] = {}
+    for cid, entry in data["categories"].items():
+        if not (isinstance(cid, str) and SLUG.fullmatch(cid)) or not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        parent = entry.get("parent")
+        if parent is not None and not (isinstance(parent, str) and SLUG.fullmatch(parent)):
+            parent = None
+        summary = entry.get("summary") if isinstance(entry.get("summary"), str) else ""
+        topics = [t for t in entry.get("topics", []) if isinstance(t, str) and SLUG.fullmatch(t) and t != INSIGHTS_DIRNAME] \
+            if isinstance(entry.get("topics"), list) else []
+        insights = [i for i in entry.get("insights", []) if isinstance(i, str) and SLUG.fullmatch(i)] \
+            if isinstance(entry.get("insights"), list) else []
+        cats[cid] = {"name": name.strip(), "parent": parent, "summary": summary.strip(),
+                     "topics": list(dict.fromkeys(topics)), "insights": list(dict.fromkeys(insights))}
+    # 存在しない親や循環参照を安全に外す
+    for cid, entry in cats.items():
+        if entry["parent"] not in cats:
+            entry["parent"] = None
+            continue
+        seen = {cid}
+        cur = entry["parent"]
+        while cur is not None:
+            if cur in seen:
+                entry["parent"] = None
+                break
+            seen.add(cur)
+            cur = cats[cur]["parent"] if cur in cats else None
+    return cats
+
+
+def category_path(cats: dict[str, dict], cid: str | None) -> str:
+    """親から子までのカテゴリ表示名を「 / 」区切りで返す（例: 創作 / 視覚表現 / 絵）。"""
+    if not cid or cid not in cats:
+        return ""
+    names: list[str] = []
+    seen: set[str] = set()
+    cur: str | None = cid
+    while cur and cur in cats and cur not in seen:
+        seen.add(cur)
+        names.append(cats[cur]["name"])
+        cur = cats[cur]["parent"]
+    return " / ".join(reversed(names))
+
+
+def collect_insights(root: Path, cats: dict[str, dict]) -> list[dict]:
+    """<research_dir>/insights/<slug>/ にある横断・親カテゴリの洞察レポートを収集する。"""
+    ins_root = root / INSIGHTS_DIRNAME
+    if ins_root.is_symlink() or not ins_root.is_dir():
+        return []
+    out: list[dict] = []
+    # shelf.json で洞察を紐づけているカテゴリ逆引き
+    ins_to_cat: dict[str, str] = {}
+    for cid, entry in cats.items():
+        for isug in entry["insights"]:
+            ins_to_cat.setdefault(isug, cid)
+    for d in sorted(ins_root.iterdir()):
+        if d.is_symlink() or not d.is_dir() or not SLUG.fullmatch(d.name):
+            continue
+        html_p = d / "insight.html"
+        if not topic_file(html_p):
+            continue
+        docs = [(n, lbl) for n, lbl in (("insight.html", "洞察レポート"), ("insight.md", "insight.md"))
+                if topic_file(d / n)]
+        head = ""
+        try:
+            with io.FileIO(html_p, "rb") as f:
+                head = f.read(8192).decode("utf-8", errors="replace")
+        except OSError:
+            pass
+        title = question = thesis = date = ""
+        topics_list: list[str] = []
+        cat_id: str | None = None
+        synth_p = d / "synthesis.json"
+        if topic_file(synth_p):
+            try:
+                sdata = json.loads(read(synth_p) or "null")
+            except ValueError:
+                sdata = None
+            if isinstance(sdata, dict):
+                if isinstance(sdata.get("title"), str):
+                    title = sdata["title"].strip()
+                if isinstance(sdata.get("question"), str):
+                    question = sdata["question"].strip()
+                th = sdata.get("thesis")
+                if isinstance(th, dict) and isinstance(th.get("statement"), str):
+                    thesis = th["statement"].strip()
+                if isinstance(sdata.get("date"), str):
+                    date = sdata["date"].strip()
+                if isinstance(sdata.get("topics"), list):
+                    topics_list = [t for t in sdata["topics"] if isinstance(t, str) and SLUG.fullmatch(t) and t != INSIGHTS_DIRNAME]
+                if isinstance(sdata.get("category"), str) and SLUG.fullmatch(sdata["category"]):
+                    cat_id = sdata["category"]
+        if not title:
+            tm = HTML_TITLE_RE.search(head)
+            title = html.unescape(tm.group(1)).strip() if tm else d.name
+        if not topics_list:
+            mt = TOPICS_META.search(head)
+            if mt and mt.group(1):
+                topics_list = [t for t in mt.group(1).split(",") if SLUG.fullmatch(t) and t != INSIGHTS_DIRNAME]
+        if not cat_id:
+            mc = CATEGORY_META.search(head)
+            if mc and SLUG.fullmatch(mc.group(1)):
+                cat_id = mc.group(1)
+            else:
+                cat_id = ins_to_cat.get(d.name)
+        stale = False
+        delta = 0
+        snap_count = cur_count = None
+        missing_topics: list[str] = []
+        mv2 = SNAPSHOT_V2_META.search(head)
+        if mv2 and topics_list:
+            snap_tcnt, snap_scnt, snap_hex = int(mv2.group(1)), int(mv2.group(2)), mv2.group(3)
+            cur_scnt, cur_hex, missing_topics = sources_snapshot_multi(root, topics_list)
+            snap_count, cur_count = snap_scnt, cur_scnt
+            if missing_topics or snap_tcnt != len(topics_list) or cur_scnt != snap_scnt or cur_hex != snap_hex:
+                stale = True
+                delta = cur_scnt - snap_scnt
+        out.append({
+            "slug": d.name,
+            "doc_prefix": f"{INSIGHTS_DIRNAME}/{d.name}",
+            "title": title,
+            "question": question,
+            "thesis": thesis,
+            "date": date,
+            "topics": topics_list,
+            "category": cat_id,
+            "category_path": category_path(cats, cat_id) or (cat_id or ""),
+            "docs": docs,
+            "has_insight": True,
+            "insight_stale": stale,
+            "insight_delta": delta,
+            "insight_snap_count": snap_count,
+            "insight_cur_count": cur_count,
+            "missing_topics": missing_topics,
+        })
+    return sorted(out, key=lambda x: (x["date"] or "0000", x["slug"]), reverse=True)
 
 
 def source_hosts(map_text: str) -> list[str]:
@@ -344,10 +523,16 @@ def topic_info(d: Path, runs: list[dict]) -> dict:
 def write_bundle(topics: list[dict], root: Path, dest: Path) -> int:
     """ページと文書だけを dest に写す。文書の中の相対リンクは同じ並びのまま動く。
     束は調査の中身そのもの（原文からの引用を含む）なので、何を入れたかを1件ずつ出す（2026-10-21 council の Critic）"""
+    cats = load_shelf(root)
+    cross_insights = collect_insights(root, cats)
     # 途中まで書いてからリンクに気付くと、既存の束も壊すので先に全出力先を調べる（2026-10-22 脆弱性レビュー）
     paths = [dest / "index.html", dest / ICON.name]
     paths += [dest / t["slug"] for t in topics]
     paths += [dest / t["slug"] / name for t in topics for name, _ in t["docs"]]
+    if cross_insights:
+        paths.append(dest / INSIGHTS_DIRNAME)
+        paths += [dest / INSIGHTS_DIRNAME / ins["slug"] for ins in cross_insights]
+        paths += [dest / INSIGHTS_DIRNAME / ins["slug"] / name for ins in cross_insights for name, _ in ins["docs"]]
     for path in paths:
         for p in (path, *path.parents):
             if p.is_symlink():
@@ -372,6 +557,20 @@ def write_bundle(topics: list[dict], root: Path, dest: Path) -> int:
             else:
                 shutil.copyfile(src, dest / t["slug"] / name)
             files.append(f'{t["slug"]}/{name}')
+    for ins in cross_insights:
+        for name, _ in ins["docs"]:
+            out_dir = dest / INSIGHTS_DIRNAME / ins["slug"]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            src = root / INSIGHTS_DIRNAME / ins["slug"] / name
+            if not topic_file(src):
+                continue
+            if name.endswith(".html"):
+                (out_dir / name).write_bytes(
+                    with_back(name, src.read_bytes(), ins["slug"], back_href=f"../../index.html#i-{esc(ins['slug'])}")
+                )
+            else:
+                shutil.copyfile(src, out_dir / name)
+            files.append(f'{INSIGHTS_DIRNAME}/{ins["slug"]}/{name}')
     size = sum((dest / f).stat().st_size for f in files)
     for f in files:
         print(f)
@@ -421,17 +620,19 @@ def allow_script(text: str, js: str) -> str:
     return text[:m.start(2)] + csp + text[m.end(2):]
 
 
-def with_back(name: str, data: bytes, slug: str, hud: bool = True, print_now: bool = False) -> bytes:
+def with_back(name: str, data: bytes, slug: str, hud: bool = True, print_now: bool = False,
+              back_href: str | None = None) -> bytes:
     """文書は単体で書き出されていて、ダッシュボードへ戻る導線を持たない。配るときに左下へ戻るボタンを足す。
     map.md・log.md は文字のまま返すとボタンを置けないので、ダッシュボードと同じ胡桃材の地のページに包む。
     戻り先は相対（../index.html）にして、配る窓口でも束でも同じに動かす。
     print_now は、開いたらすぐ印刷の画面を出す（PRINT_NOW_JS）"""
     md = name.endswith(".md")
+    href = back_href or f"../index.html#t-{esc(slug)}"
     # 文書はどれもダッシュボードと同じコルク板の暗い地に置く（skin.py）ので、戻るボタンは暗い地用の象牙色。
     # ダッシュボードの本体の枠（iframe）に出すときは、ヘッダーと一覧が残るので戻るボタンは要らない（hud=False・窓口の ?embed=1）。
     # 束を枠に出したときは消せないので、押したら枠ではなく画面全体を戻す（target=_top）
     hud = (f'<style>{hud_css("dark")}</style>'
-           f'<a class="imz-hud" href="../index.html#t-{esc(slug)}" target="_top" aria-label="調査記録へ戻る">{HUD_ICON}</a>') if hud else ""
+           f'<a class="imz-hud" href="{href}" target="_top" aria-label="調査記録へ戻る">{HUD_ICON}</a>') if hud else ""
     text = data.decode("utf-8", errors="replace")
     if md:
         # map.md・log.md は、見出し・箇条書き・表などに組んで象牙の紙に載せる（2026-10-22 ユーザーの指摘「mdはちゃんとプレビューするようにしたい」）。
@@ -496,13 +697,28 @@ def make_handler(root: Path, runs: list[dict], token: str):
                 body = render(topics, root, served=True).encode()
                 ctype = "text/html; charset=utf-8"
             else:
-                slug, _, name = path.strip("/").partition("/")
-                docs = {(t["slug"], n): root / t["slug"] / n for t in topics for n, _ in t["docs"]}
-                src = docs.get((slug, name))
-                if src is None or not topic_file(src):
+                rel = path.strip("/")
+                cats = load_shelf(root)
+                cross_insights = collect_insights(root, cats)
+                docs: dict[str, tuple[Path, str, str, str | None]] = {
+                    f"{t['slug']}/{n}": (root / t["slug"] / n, n, t["slug"], None)
+                    for t in topics for n, _ in t["docs"]
+                }
+                for ins in cross_insights:
+                    for n, _ in ins["docs"]:
+                        docs[f"{INSIGHTS_DIRNAME}/{ins['slug']}/{n}"] = (
+                            root / INSIGHTS_DIRNAME / ins["slug"] / n,
+                            n,
+                            ins["slug"],
+                            f"../../index.html#i-{esc(ins['slug'])}",
+                        )
+                hit = docs.get(rel)
+                if hit is None or not topic_file(hit[0]):
                     return self.reply(404, "text/plain; charset=utf-8", "無い".encode())
+                src, name, slug, back_href = hit
                 q = parse_qs(query)
-                body = with_back(name, src.read_bytes(), slug, hud="embed" not in q, print_now="print" in q)
+                body = with_back(name, src.read_bytes(), slug, hud="embed" not in q,
+                                 print_now="print" in q, back_href=back_href)
                 ctype = "text/html; charset=utf-8"
             extra = {"Set-Cookie": f"imozuru={token}; Path=/; HttpOnly; SameSite=Strict"} if token and given else {}
             self.reply(200, ctype, body, extra)
@@ -593,7 +809,7 @@ def _epoch(at: object) -> float | None:
 
 def collect(root: Path, runs: list[dict]) -> list[dict]:
     topics = [topic_info(d, runs) for d in sorted(root.iterdir())
-              if not d.is_symlink() and d.is_dir() and SLUG.fullmatch(d.name)]
+              if not d.is_symlink() and d.is_dir() and d.name != INSIGHTS_DIRNAME and SLUG.fullmatch(d.name)]
     # 日付は日までしか無い。同じ日に始めた調査は、始めた時刻の新しい順に並べる
     # （前は slug の逆順で、新しい調査が下に来ることがあった・2026-10-28 ユーザーの指摘）
     started = {t["slug"]: started_at(root / t["slug"]) for t in topics}
@@ -1215,7 +1431,9 @@ aside a.cur{background:color-mix(in oklch,var(--glass) 9%,transparent)}
 aside .m .chip{border:0;background:none;padding:0;color:var(--sub)}
 aside .m .chip::before{display:none}
 aside .m .chip.stale{color:var(--bar);font-weight:600}
+aside .m .chip.cross{color:var(--src);font-weight:600}
 .topic .stale-note{color:var(--r3);margin:10px 0 0}
+.topic.cross{--c:var(--bar)}
 
 /* ホーム: 集計は箱に入れず、木の地に直接置く。見出しの書体と罫線で区切り、棒は太くして色の面積を増やす */
 .home .card{background:none;border:0;box-shadow:none;padding:0;margin:36px 0 44px}
@@ -1511,7 +1729,8 @@ fetch(url,{cache:'no-store',credentials:'same-origin',signal:c?c.signal:undefine
 if(q!==dwq||mode!=='fail'&&(!dwp||dwf))return;
 var k=st===0?(dwloc?'local':'nonet'):st===403?'forbidden':st===404?'missing':st>=500?'down':mode==='fail'?'other':'alive';
 if(k!=='alive')dwfail(k);else if(mode==='slow')dwset(k)})}
-function dwgo(u,doc){var a=document.querySelector('a[data-doc="'+CSS.escape(doc)+'"]'),t=document.getElementById('t-'+doc.split('/')[0]),h=t&&t.querySelector('h2'),q=++dwq;
+function dwgo(u,doc){var a=document.querySelector('a[data-doc="'+CSS.escape(doc)+'"]'),
+p=doc.split('/'),tid=p[0]==='insights'&&p[1]?'i-'+p[1]:'t-'+p[0],t=document.getElementById(tid),h=t&&t.querySelector('h2'),q=++dwq;
 dwlb=a?a.textContent:'文書';dwn.textContent=h?h.textContent:'';
 dwstop();dwp=true;dwf=false;dw.hidden=true;dv.classList.remove('fail');dv.classList.add('pend');
 dwt1=setTimeout(function(){if(q===dwq&&dwp)dwset('wait')},800);
@@ -1538,10 +1757,12 @@ if(h.indexOf('#doc/')===0){doc=decodeURIComponent(h.slice(5));if(!document.query
 else el=h.length>1&&document.getElementById(decodeURIComponent(h.slice(1)));
 document.querySelectorAll('.topic.on').forEach(function(t){if(t!==el)t.classList.remove('on')});if(el&&el.classList.contains('topic'))el.classList.add('on');
 dv.classList.toggle('on',!!doc);b.classList.toggle('doc',!!doc);
-if(doc)document.querySelector('.dochud').setAttribute('data-href','#t-'+doc.split('/')[0]);
-var curSlug=doc?doc.split('/')[0]:'';
+var curKey='';
+if(doc){var ps=doc.split('/'),isCr=ps[0]==='insights'&&ps[1];
+document.querySelector('.dochud').setAttribute('data-href',isCr?'#i-'+ps[1]:'#t-'+ps[0]);
+curKey=isCr?'insights/'+ps[1]:ps[0]}
 document.querySelectorAll('aside a.cur').forEach(function(x){x.classList.remove('cur')});
-if(curSlug){var cl=document.querySelector('aside li[data-slug="'+CSS.escape(curSlug)+'"]>a');if(cl)cl.classList.add('cur')}
+if(curKey){var cl=document.querySelector('aside li[data-slug="'+CSS.escape(curKey)+'"]>a');if(cl)cl.classList.add('cur')}
 // 失敗した文書は、もう一度開いたときに頼み直す
 if(doc){var u=doc+(dwweb?'?embed=1':'');if(u!==cur||dwf)dwgo(u,doc)}}
 b.classList.add('js');show();
@@ -1549,12 +1770,12 @@ function swap(hash,after){var apply=function(){if(location.hash!==hash){ours=tru
 if(RM||!vw.animate){apply();return}if(busy)busy.cancel();
 busy=vw.animate([{opacity:1},{opacity:0}],{duration:110,easing:'ease-in',fill:'forwards'});busy.onfinish=function(){busy.cancel();busy=null;apply()}}
 // スマホで開いた一覧から選んだときは、Discord と同じく中身を差し替えてから本体を戻す。
-// imogui 棚では一覧の項目から直接 insight.html を開き、戻る HUD から元トピックの詳細へ戻せるようにする
+// imogui 棚では一覧の項目から直接 insight.html を開き、戻る HUD から元トピック（横断なら詳細カード）へ戻せるようにする
 document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[data-href]');if(!a||e.defaultPrevented)return;
 var h=a.hasAttribute('data-doc')?'#doc/'+a.getAttribute('data-doc'):a.getAttribute('data-href');
 if(!a.hasAttribute('data-doc')&&b.classList.contains('shelf-imogui')&&a.closest('aside')){
-var li=a.closest('li'),sl=li&&li.getAttribute('data-slug');
-if(sl&&li.getAttribute('data-insight')==='1'&&document.querySelector('a[data-doc="'+CSS.escape(sl+'/insight.html')+'"]'))h='#doc/'+sl+'/insight.html'}
+var li=a.closest('li'),dt=li&&li.getAttribute('data-doc-target');
+if(dt&&document.querySelector('a[data-doc="'+CSS.escape(dt)+'"]'))h='#doc/'+dt}
 if(h==='#')h='';e.preventDefault();var closing=m.matches&&b.classList.contains('open');
 swap(h,closing?function(){pushed=false;setOpen(false)}:null)});
 // ブラウザは hash の節へのスクロールを後から行うので、hashchange でもう一度先頭へ戻す。
@@ -1682,7 +1903,7 @@ var fh=flat(h);for(j=0;j<al.length;j++){var fk=flat(kv.k+al[j]);if(fk.length>1&&
 var items=[].slice.call(ol.children).map(function(li){var w=[];try{w=JSON.parse(li.getAttribute('data-w')||'[]')}catch(x){}
 var q=li.querySelector('.q'),t=q.textContent,r=li.getAttribute('data-r')||'';
 return {li:li,a:li.querySelector('a'),q:q,t:t,f:fold(t),s:fold(li.getAttribute('data-s')||''),r:r,rf:fold(r),
-slug:li.getAttribute('data-slug')||'',ins:li.getAttribute('data-insight')==='1',
+slug:li.getAttribute('data-slug')||'',ins:li.getAttribute('data-insight')==='1',cross:li.getAttribute('data-kind')==='cross',
 w:w.map(function(p){return [p[0],p[1],fold(p[1])]})}}),shown=items,pages=[items],pi=0,seq=0,running=[];
 // 題名を、当たった範囲に印（mark）を付けて組み直す
 function mark(el,txt,rs){el.textContent='';rs.sort(function(x,y){return x[0]-y[0]});var at=0;rs.forEach(function(r){if(r[0]<at)return;
@@ -1695,7 +1916,7 @@ var txt=h[1],at=h[2],len=h[3];if(at>16){txt='…'+txt.slice(at-8);at=9}
 el.textContent='';var k=document.createElement('b');k.textContent=h[0];el.appendChild(k);var body=document.createElement('span');el.appendChild(body);
 mark(body,txt,at>=0&&len?[[at,len]]:[])}
 function filter(){var q=fold(fi.value.normalize('NFKC')).split(' ').filter(Boolean),imogui=shelf==='imogui';shown=[];
-items.forEach(function(it){if(imogui&&!it.ins){mark(it.q,it.t,[]);setHit(it,null);return}
+items.forEach(function(it){if(imogui?!it.ins:it.cross){mark(it.q,it.t,[]);setHit(it,null);return}
 var hit=null,rs=[],ok=q.every(function(k){var kv=kana(k),m=find(it.f,k,kv);if(m){if(m[0]>=0)rs.push(m);return true}
 if(find(it.s,k,kv))return true;
 m=find(it.rf,k,kv);if(m){if(!hit)hit=['読み',it.r,m[0],m[1]];return true}
@@ -1766,8 +1987,9 @@ wacc+=e.deltaY;if(Math.abs(wacc)<40)return;var d=wacc>0?1:-1;wacc=0;wat=e.timeSt
 var sw=null;as.addEventListener('touchstart',function(e){sw=e.touches.length===1?{x:e.touches[0].clientX,y:e.touches[0].clientY}:null},{passive:true});
 as.addEventListener('touchend',function(e){if(!sw||!m.matches)return;var c=e.changedTouches[0],dx=c.clientX-sw.x,dy=c.clientY-sw.y;sw=null;
 if(Math.abs(dy)>48&&Math.abs(dy)>1.5*Math.abs(dx)){var d=dy<0?1:-1;go(pi+d,d)}});
-function current(){var h=location.hash,slug=h.indexOf('#doc/')===0?decodeURIComponent(h.slice(5)).split('/')[0]:'';
-for(var i=0;i<shown.length;i++)if(shown[i].a.getAttribute('data-href')===h||(slug&&shown[i].slug===slug))return shown[i];return null}
+function current(){var h=location.hash,key='';
+if(h.indexOf('#doc/')===0){var ps=decodeURIComponent(h.slice(5)).split('/');key=ps[0]==='insights'&&ps[1]?'insights/'+ps[1]:ps[0]}
+for(var i=0;i<shown.length;i++)if(shown[i].a.getAttribute('data-href')===h||(key&&shown[i].slug===key))return shown[i];return null}
 // 選んでいる調査が今のページに無いとき（直接 #t-… で開いた・戻るで戻った）は、それが載るページへ移る
 function follow(){var c=current();if(!c||pages[pi].indexOf(c)>=0)return;for(var i=0;i<pages.length;i++)if(pages[i].indexOf(c)>=0){go(i,i>pi?1:-1);return}}
 addEventListener('hashchange',follow);
@@ -1952,7 +2174,7 @@ def title_of(t: dict) -> str:
     return t.get("title") or t["question"] or t["slug"]
 
 
-def topic_html(t: dict) -> str:
+def topic_html(t: dict, cat_paths: list[str] | None = None, linked_insights: list[dict] | None = None) -> str:
     run = t["run"] or {}
     rounds = "記録なし" if t["rounds"] is None else f"{t['rounds']} 周"
     # 台帳の値は、数えた値と食い違うときだけ短く添える（説明は #guide の節に置く）。
@@ -1968,6 +2190,8 @@ def topic_html(t: dict) -> str:
     facts = [("日付", esc(t["date"] or "記録なし")), ("周回数", rounds), ("原文", srcs),
              ("終了理由", (f'<span class="chip {reason_cls(t)}">{esc(t["reason_class"])}</span> '
                                     + esc(t["reason"])) if t["reason"] else "記録なし")]
+    if cat_paths:
+        facts.append(("カテゴリ", " ／ ".join(esc(p) for p in cat_paths)))
     # 台帳の列名は「感覚と合った？」のまま。画面では誰の答えかが分かる名前で出す（2026-10-22 ユーザーの指摘）
     if run.get("感覚と合った？"):
         facts.append(("ユーザーの反応", esc(run["感覚と合った？"])))
@@ -1995,12 +2219,52 @@ def topic_html(t: dict) -> str:
                    # data-doc があれば、スクリプトがダッシュボードの本体の枠に開く。動かないときは href の別ページで開く
                    + "".join(f'<a href="{esc(t["slug"])}/{esc(name)}" data-doc="{esc(t["slug"])}/{esc(name)}">{esc(label)}</a>'
                              for name, label in t["docs"]) + f"</div>{stale_html}</div>")
+    if linked_insights:
+        out.append('<div class="card"><h3>このトピックを含む横断洞察</h3><div class="docs">'
+                   + "".join(f'<a href="{esc(ins["doc_prefix"])}/insight.html" data-doc="{esc(ins["doc_prefix"])}/insight.html">{esc(ins["title"])}</a>'
+                             for ins in linked_insights) + "</div></div>")
     if t["claims"]:
         out.append('<div class="card"><h3>調査の論点</h3><ul class="claims">'
                    + "".join(f"<li>{status_chip(s)}<span>{esc(c)}</span></li>" for c, s in t["claims"]) + "</ul></div>")
     if t["hosts"]:
         out.append('<div class="card"><h3>取得元</h3><div class="hosts">'
                    + "".join(f"<span>{esc(h)}<b>{n}</b></span>" for h, n in Counter(t["hosts"]).most_common()) + "</div></div>")
+    out.append("</section>")
+    return "\n".join(out)
+
+
+def insight_detail_html(ins: dict, topic_titles: dict[str, str]) -> str:
+    """横断・親カテゴリ洞察（insights/<slug>/）の詳細カード。戻る HUD の着地先と元トピックへの導線を持つ。"""
+    facts = [("日付", esc(ins["date"] or "記録なし"))]
+    if ins["category_path"]:
+        facts.append(("カテゴリ", esc(ins["category_path"])))
+    facts.append(("材料トピック", f"{len(ins['topics'])} 件"))
+    if ins["thesis"]:
+        facts.append(("中心の結論", esc(ins["thesis"])))
+    out = [f'<section class="topic cross" id="i-{esc(ins["slug"])}">',
+           f"<h2>{esc(ins['title'])}</h2>",
+           *([f'<p class="question">{esc(ins["question"])}</p>'] if ins["question"] and ins["question"] != ins["title"] else []),
+           f'<p class="note">{esc(ins["doc_prefix"])}</p>',
+           '<div class="card"><dl class="facts">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in facts) + "</dl></div>"]
+    stale_html = ""
+    if ins["missing_topics"]:
+        stale_html = (f'<p class="note stale-note">参照元のトピックが見つかりません（{esc(", ".join(ins["missing_topics"]))}）。'
+                      '確認のうえ imogui で再生成してください。</p>')
+    elif ins["insight_stale"]:
+        stale_html = (f'<p class="note stale-note">洞察レポート生成後に材料トピックの原文が更新されています（{esc(stale_label(ins))}・'
+                      f'生成時 {ins["insight_snap_count"]} 本 → 現在 {ins["insight_cur_count"]} 本）。'
+                      '反映するには imogui で再生成してください。</p>')
+    out.append('<div class="card"><h3>文書</h3><div class="docs">'
+               + "".join(f'<a href="{esc(ins["doc_prefix"])}/{esc(name)}" data-doc="{esc(ins["doc_prefix"])}/{esc(name)}">{esc(label)}</a>'
+                         for name, label in ins["docs"]) + f"</div>{stale_html}</div>")
+    if ins["topics"]:
+        links = []
+        for slug in ins["topics"]:
+            if slug in topic_titles:
+                links.append(f'<a href="#t-{esc(slug)}">{esc(topic_titles[slug])}</a>')
+            else:
+                links.append(f'<span class="chip none">{esc(slug)}（不在）</span>')
+        out.append('<div class="card"><h3>材料にした調査トピック</h3><div class="docs">' + "".join(links) + "</div></div>")
     out.append("</section>")
     return "\n".join(out)
 
@@ -2174,7 +2438,7 @@ def guide_html(topics: list[dict]) -> str:
 {more("項目別の集計方法", counts)}</div>""")
 
 
-def home_html(topics: list[dict]) -> str:
+def home_html(topics: list[dict], cross_insights: list[dict] | None = None) -> str:
     reasons = Counter(t["reason_class"] for t in topics if t["reason_class"] != "記録欠落").most_common()
     hosts = Counter(h for t in topics for h in t["hosts"])
     by_date = [t for t in topics if t["rounds"] is not None]
@@ -2183,7 +2447,7 @@ def home_html(topics: list[dict]) -> str:
     # 調査と原文の総数は、ホームの最初の札に大きく置く（2026-10-22 ユーザーの指摘「ダッシュボード上の最初の大きな要素にする」）。
     # 前は頭の帯の小さな文字だった
     total_sources = sum(t["sources"] for t in topics)
-    insight_count = sum(1 for t in topics if t.get("has_insight"))
+    insight_count = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights or [])
     out = ['<section class="home">',
            # 札の頭に画面の名前を置く。ロゴは一覧の上にしかなく、スマホでは一覧を開くまで何の画面か分からない
            # （2026-10-22 ユーザーの指摘「この画面が何であるかを知らせるため」）
@@ -2290,17 +2554,44 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
         logo = logo.replace("<svg ", '<svg role="img" aria-label="imozuru" ', 1)
     except OSError:
         logo = '<span class="ttl">imozuru</span>'  # 公開版の外で動かしたときなど、ロゴが無ければ文字で出す
-    # 検索の索引は項目ごとの属性に持たせる。data-s は題名の側（問い・slug・日付・理由・媒体のホスト）、
+    cats = load_shelf(root)
+    cross_insights = collect_insights(root, cats)
+    topic_cats: dict[str, list[str]] = {}
+    for cid, entry in cats.items():
+        cpath = category_path(cats, cid)
+        if not cpath:
+            continue
+        for slug in entry["topics"]:
+            topic_cats.setdefault(slug, [])
+            if cpath not in topic_cats[slug]:
+                topic_cats[slug].append(cpath)
+    topic_cross: dict[str, list[dict]] = {}
+    for ins in cross_insights:
+        for slug in ins["topics"]:
+            topic_cross.setdefault(slug, []).append(ins)
+    topic_titles = {t["slug"]: title_of(t) for t in topics}
+    # 検索の索引は項目ごとの属性に持たせる。data-s は題名の側（問い・slug・日付・理由・媒体のホスト・カテゴリ）、
     # data-w は map.md の用語・人・媒体の箇条（当たったときに項目の下へ何で当たったかを出す）。map.md の文は他人が書いたものなので必ず esc を通す
-    insight_count = sum(1 for t in topics if t.get("has_insight"))
+    insight_count = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights)
     shelf_html = ('<div class="shelf" role="group" aria-label="表示する棚の切り替え">'
                   f'<button type="button" data-shelf="imozuru" aria-pressed="true"><span lang="en">imozuru</span><b>{len(topics)}</b></button>'
                   f'<button type="button" data-shelf="imogui" aria-pressed="false"><span lang="en">imogui</span><b>{insight_count}</b></button></div>')
-    items = "".join(
+    cross_items = "".join(
+        f'<li data-kind="cross" data-slug="{esc(ins["doc_prefix"])}" data-insight="1" '
+        f'data-doc-target="{esc(ins["doc_prefix"])}/insight.html"'
+        + (' data-stale="1"' if ins["insight_stale"] else "")
+        + f' data-s="{esc(" ".join([ins["slug"], ins["title"], ins["question"], ins["date"], ins["category_path"], *ins["topics"]]))}" '
+        f'data-w="[]" data-r="">'
+        f'<a class="rc1" href="#i-{esc(ins["slug"])}"><span class="q">{esc(ins["title"])}</span>'
+        f'<span class="m">{esc(ins["date"] or "日付なし")}'
+        + (f'<span class="chip cross">{esc(ins["category_path"])}</span>' if ins["category_path"] else f'<span class="chip cross">横断 {len(ins["topics"])}件</span>')
+        + (f'<span class="chip stale">{esc(stale_label(ins))}</span>' if ins["insight_stale"] else "")
+        + '</span></a></li>' for ins in cross_insights)
+    items = cross_items + "".join(
         f'<li data-slug="{esc(t["slug"])}"'
-        + (' data-insight="1"' if t.get("has_insight") else "")
+        + (f' data-insight="1" data-doc-target="{esc(t["slug"])}/insight.html"' if t.get("has_insight") else "")
         + (' data-stale="1"' if t.get("insight_stale") else "")
-        + f' data-s="{esc(" ".join([t["slug"], title_of(t), t["question"], t["date"], t["reason_class"], *sorted(set(t["hosts"]))]))}" '
+        + f' data-s="{esc(" ".join([t["slug"], title_of(t), t["question"], t["date"], t["reason_class"], *sorted(set(t["hosts"])), *topic_cats.get(t["slug"], [])]))}" '
         f'data-w="{esc(json.dumps(t.get("words", []), ensure_ascii=False))}" data-r="{esc(t.get("reading", ""))}">'
         f'<a class="{reason_cls(t)}" href="#t-{esc(t["slug"])}"><span class="q">{esc(title_of(t))}</span>'
         f'<span class="m">{esc(t["date"] or "日付なし")}<span class="chip {reason_cls(t)}">'
@@ -2311,6 +2602,9 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
     current = "".join(f'body:not(.js) .layout:has(#t-{t["slug"]}:target) aside a[href="#t-{t["slug"]}"],'
                       f'body.js .layout:has(#t-{t["slug"]}.on) aside a[data-href="#t-{t["slug"]}"]'
                       "{background:color-mix(in oklch,var(--glass) 9%,transparent)}" for t in topics if SLUG.fullmatch(t["slug"]))
+    current += "".join(f'body:not(.js) .layout:has(#i-{ins["slug"]}:target) aside a[href="#i-{ins["slug"]}"],'
+                       f'body.js .layout:has(#i-{ins["slug"]}.on) aside a[data-href="#i-{ins["slug"]}"]'
+                       "{background:color-mix(in oklch,var(--glass) 9%,transparent)}" for ins in cross_insights if SLUG.fullmatch(ins["slug"]))
     body = [f'<header><button class="menu" type="button" aria-controls="side" aria-expanded="false" aria-label="サイドバー"><span></span></button>'
             f'{pager_html("sp")}</header>',
             # 右上のボタンの列。入れるボタンはスクリプトが窓口で開いたときだけ出す。送るボタンは送り先のフォームがあるときだけ置く
@@ -2328,7 +2622,9 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
             f'<aside><ol>{items}</ol>{FIND_NONE}{SHELF_NONE}<p class="sr" id="find-n" aria-live="polite"></p></aside></div>'
             f'{pager_html("pc")}<button class="grip" type="button" aria-label="サイドバーを開く・閉じる（ドラッグでも動く）"></button></div>',
             '<button class="shade" type="button" aria-label="サイドバーを閉じる" tabindex="-1"></button><div class="frame" aria-hidden="true"></div>',
-            '<main><div class="view">', home_html(topics), *[topic_html(t) for t in topics],
+            '<main><div class="view">', home_html(topics, cross_insights),
+            *[insight_detail_html(ins, topic_titles) for ins in cross_insights],
+            *[topic_html(t, topic_cats.get(t["slug"]), topic_cross.get(t["slug"])) for t in topics],
             f'<section class="topic guide" id="guide">{guide_html(topics)}</section>',
             '<section class="docview" id="docview" aria-label="文書"><iframe title="文書"></iframe>'
             # 文書の待ちと失敗の札。文と押せるものはスクリプトが入れ替える

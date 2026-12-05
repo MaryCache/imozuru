@@ -6,21 +6,26 @@
 
 ## コマンドと終了コード
 
-サブコマンドは `init`・`check`・`build` の3つである。
+サブコマンドは `init`・`check`・`build`・`catalog`・`shelf` の5つである。
 
 | コマンド | 書式 | 動作 |
 |---|---|---|
-| `init` | `imogui.py init <topic_dir> [--synthesis PATH] [--force]` | 書き出し先の検証を終えてから、`topic_dir` が無ければ作り、最小の骨組みを書く。ファイルが既にあれば、`--force` が無い限り終了コード2で止まる（`--force` が無いときは排他的に作るので、検査の後に現れたファイルも上書きしない）。書き出し先が symlink のとき、`sources/` の中を指すときも終了コード2で止まる |
-| `check` | `imogui.py check <topic_dir> [--synthesis PATH] [--sources DIR] [--strict] [--json]` | 検査だけを行い、何も書かない |
-| `build` | `imogui.py build <topic_dir> [--synthesis PATH] [--sources DIR] [--strict] [--json]` | 検査に通れば `insight.md` と `insight.html` を `topic_dir` に書く |
+| `init` | `imogui.py init <topic_dir> [--synthesis PATH] [--topics T1 T2 ...] [--category CAT] [--force]` | 書き出し先の検証を終えてから、`topic_dir` が無ければ作り、最小の骨組みを書く。ファイルが既にあれば、`--force` が無い限り終了コード2で止まる（`--force` が無いときは排他的に作るので、検査の後に現れたファイルも上書きしない）。書き出し先が symlink のとき、`sources/` の中を指すときも終了コード2で止まる |
+| `check` | `imogui.py check <topic_dir> [--synthesis PATH] [--sources DIR \| --research-dir DIR] [--strict] [--json]` | 検査だけを行い、何も書かない |
+| `build` | `imogui.py build <topic_dir> [--synthesis PATH] [--sources DIR \| --research-dir DIR] [--strict] [--json]` | 検査に通れば `insight.md` と `insight.html` を `topic_dir` に書く |
+| `catalog` | `imogui.py catalog <research_dir> [--json]` | 既存の洞察（`insights/*` と各トピック直下）・階層カテゴリ・未分類トピック・原文更新の有無を一覧する（着手前の使い回し確認用） |
+| `shelf` | `imogui.py shelf init\|set\|remove\|tree <research_dir> ...` | 論理階層カテゴリ棚（`<research_dir>/shelf.json`）を作成する・親カテゴリを付け替える・トピックや洞察を紐づける・木構造を表示する（循環参照は拒否） |
 
 | オプション | 対象 | 意味 |
 |---|---|---|
-| `--synthesis PATH` | 3つとも | `synthesis.json` の場所。既定は `<topic_dir>/synthesis.json` で、`topic_dir` の内側だけを指すことができる。相対パスはカレントディレクトリから解決する |
-| `--sources DIR` | `check`・`build` | 原文の保存先。既定は `<topic_dir>/sources` で、`topic_dir` の内側だけを指すことができる。相対パスはカレントディレクトリから解決する（`topic_dir` からの相対ではない） |
+| `--synthesis PATH` | `init`・`check`・`build` | `synthesis.json` の場所。既定は `<topic_dir>/synthesis.json` で、`topic_dir` の内側だけを指すことができる。相対パスはカレントディレクトリから解決する |
+| `--sources DIR` | `check`・`build` | 単一トピック時の原文の保存先。既定は `<topic_dir>/sources` で、`topic_dir` の内側だけを指すことができる（`--research-dir` と併用不可） |
+| `--research-dir DIR` | `check`・`build` | 複数トピック横断モードで、`synthesis.json` の `topics` に宣言した各トピックの `<research_dir>/<topic>/sources/` を解決する（symlink と予約名 `insights` は拒否） |
+| `--topics SLUGS` | `init` | 複数トピック横断モードの対象トピック名一覧を骨組みへ入れる |
+| `--category CAT` | `init` | 紐づけるカテゴリ ID を骨組みへ入れる |
 | `--strict` | `check`・`build` | 警告も FAIL にする |
-| `--json` | `check`・`build` | 結果を JSON で標準出力へ出す |
-| `--force` | `init` | 既にあるファイルを上書きする |
+| `--json` | `check`・`build`・`catalog` | 結果を JSON で標準出力へ出す（`shelf tree` でも指定できる） |
+| `--force` | `init` | 既にあるファイルを上書きする（`shelf init` でも指定できる） |
 
 終了コードは、0が PASS、1が検査の FAIL、2が実行エラーである。
 `--strict` を付けると、警告があるときも終了コードが1になる。
@@ -68,6 +73,8 @@
 | `date` | 実在する日付の `YYYY-MM-DD` |
 | `thesis` | `statement`・`core_mechanism`（どちらも空でない文字列） |
 | `allowed_terms` | 任意。本文に意図して使う語の配列（40字以内の空でない文字列を50件まで）。実在する ID と偶然重なる `F1`・`S3` などを、検査8の漏れから外す |
+| `topics` | 横断モードで必須（1〜50件の安全なトピック名配列・重複と予約名 `insights` 不可）。`--research-dir` と併用し、各 `facts[].quote` に `topic` を添える |
+| `category` | 任意。`shelf.json` のカテゴリ識別子 |
 | `naive_questions[]` | 文字列、または `question`（必須）・`answer`・`id`（`Q0-1`）を持つオブジェクト |
 | `frameworks[]` | `id`（`M1`）・`name`・`summary`（任意）・`predictions[]` |
 | `predictions[]` | `pid`（`M1.p1`。枠組みの ID で始める）・`statement`・`registered`（`before_facts`・`after_facts`）・`verdict`（`supported`・`contradicted`・`inconclusive`・`pending`）・`fact_ids`（任意） |
@@ -113,8 +120,9 @@
 権限は既存のファイルのものを引き継ぎ、新しく作るファイルは umask に従う。
 書き出し先が `topic_dir` の外を指す symlink かディレクトリのときは、終了コード2で止まる。
 `insight.md` は、本文・見出し・表のセルにある生の HTML のタグを、コードスパン（バッククォートで囲んだ部分）の外では `&lt;` に直して書く。
-`insight.html` の末尾には、原文の置き場として実際に使った `--sources` の名前（既定は `sources/`）を出す。
-imozuru のダッシュボードは `topic_dir` に `insight.html` か `insight.md` があれば、一覧に載せ、ページと文書を1つのフォルダへ写す書き出しにも含める。
+`insight.html` の末尾には、原文の置き場として実際に使った `--sources` の名前（既定は `sources/`、横断時は対象トピック一覧）を出し、`<head>` には原文スナップショット（単一 `v1:<本数>:<16桁hex>`、横断 `v2:<トピック数>:<総本数>:<16桁hex>`）を埋め込む。
+横断モードで複数トピックの `sources/` に同一内容の原文ファイルが重複しているときは、同じ出典系統として数え（異なる `origin` が付いていれば警告）、見かけの独立系統数の水増しを防ぐ。
+imozuru のダッシュボードは `topic_dir` の `insight.html` と `<research_dir>/insights/<name>/insight.html`、さらに `<research_dir>/shelf.json` の階層カテゴリを読み込み、`imozuru` ⇄ `imogui` 棚切替・原文更新バッジ・配信・束書き出しへ自動で連動する。
 
 ## imozuru なしでの単体利用
 
