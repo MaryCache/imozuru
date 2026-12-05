@@ -180,10 +180,10 @@ def match_run(slug: str, runs: list[dict]) -> dict | None:
 
 
 def count_sources(src: Path) -> int:
-    """原文の本数。同じ名前の .pdf と .txt は1本と数える。"""
-    if not src.is_dir():
+    """原文の本数。同じ名前の .pdf と .txt は1本と数える。symlink は境界外へ抜ける経路になるため数えない。"""
+    if src.is_symlink() or not src.is_dir():
         return 0
-    stems = {p.stem for p in src.iterdir() if p.is_file() or p.is_symlink()}
+    stems = {p.stem for p in src.iterdir() if not p.is_symlink() and p.is_file()}
     return len(stems)
 
 
@@ -258,7 +258,7 @@ def sources_snapshot_multi(root: Path, topic_slugs: list[str]) -> tuple[int, str
     overall = hashlib.sha256()
     total = 0
     missing: list[str] = []
-    for slug in sorted(topic_slugs):
+    for slug in sorted(list(dict.fromkeys(topic_slugs))[:50]):
         if not SLUG.fullmatch(slug) or slug == INSIGHTS_DIRNAME:
             missing.append(slug)
             continue
@@ -274,7 +274,7 @@ def sources_snapshot_multi(root: Path, topic_slugs: list[str]) -> tuple[int, str
 
 
 def load_shelf(root: Path) -> dict[str, dict]:
-    """第2層 shelf.json を安全に読む。ファイルが無い・壊れている・循環参照があるときは空辞書を返す。"""
+    """第2層 shelf.json を安全に読む。ファイルが無い・壊れているときは空辞書を返し、存在しない親や循環参照は親を外して返す。"""
     path = root / "shelf.json"
     if not topic_file(path):
         return {}
@@ -376,7 +376,9 @@ def collect_insights(root: Path, cats: dict[str, dict]) -> list[dict]:
                 if isinstance(sdata.get("date"), str):
                     date = sdata["date"].strip()
                 if isinstance(sdata.get("topics"), list):
-                    topics_list = [t for t in sdata["topics"] if isinstance(t, str) and SLUG.fullmatch(t) and t != INSIGHTS_DIRNAME]
+                    topics_list = list(dict.fromkeys(
+                        t for t in sdata["topics"] if isinstance(t, str) and SLUG.fullmatch(t) and t != INSIGHTS_DIRNAME
+                    ))[:50]
                 if isinstance(sdata.get("category"), str) and SLUG.fullmatch(sdata["category"]):
                     cat_id = sdata["category"]
         if not title:
@@ -385,7 +387,9 @@ def collect_insights(root: Path, cats: dict[str, dict]) -> list[dict]:
         if not topics_list:
             mt = TOPICS_META.search(head)
             if mt and mt.group(1):
-                topics_list = [t for t in mt.group(1).split(",") if SLUG.fullmatch(t) and t != INSIGHTS_DIRNAME]
+                topics_list = list(dict.fromkeys(
+                    t for t in mt.group(1).split(",") if SLUG.fullmatch(t) and t != INSIGHTS_DIRNAME
+                ))[:50]
         if not cat_id:
             mc = CATEGORY_META.search(head)
             if mc and SLUG.fullmatch(mc.group(1)):
@@ -640,8 +644,10 @@ def with_back(name: str, data: bytes, slug: str, hud: bool = True, print_now: bo
         body = f'<article class="sheet md">{skin.md_html(text)}</article>{hud}'
         return skin.page(f"{slug} {name}", body, extra_head=f"<style>{skin.CSS}</style>",
                          scripts=(PRINT_NOW_JS,) if print_now else ()).encode()
-    # 前に書き出した文書は印刷の見た目（skin.PRINT_CSS）とカスタムスクロールバー（skin.SCROLL_CSS）を持たないので、配るときに足す。文書の CSP は style を許している
-    hud += f"<style>{skin.PRINT_CSS}{skin.SCROLL_CSS}</style>"
+    # 前に書き出した文書は印刷の見た目（skin.PRINT_CSS）とカスタムスクロールバー（skin.SCROLL_CSS）を持たないため、配布時に追加する。
+    # カスタムスクロールバーは --cork を持つ現行スキン文書にだけ当て、旧式 HTML の色欠けを防ぐ。文書の CSP は style を許している
+    scroll_css = skin.SCROLL_CSS if "--cork:" in text else ""
+    hud += f"<style>{skin.PRINT_CSS}{scroll_css}</style>"
     if print_now:
         text = allow_script(text, PRINT_NOW_JS)
         hud += f"<script>{PRINT_NOW_JS}</script>"
@@ -780,11 +786,13 @@ def started_at(d: Path) -> float:
     2.2.0 より前の記録には時刻が無く、2.1.0 で始めて続きを取った調査はファイルの時刻のほうが早い"""
     logged = [t for f in load_jsonl(d / "fetch-log.jsonl") if (t := _epoch(f.get("at"))) is not None]
     times = []
-    try:
-        with os.scandir(d / "sources") as it:
-            times = [e.stat(follow_symlinks=False).st_mtime for e in it if e.is_file(follow_symlinks=False)]
-    except OSError:
-        pass
+    src_dir = d / "sources"
+    if not src_dir.is_symlink():
+        try:
+            with os.scandir(src_dir) as it:
+                times = [e.stat(follow_symlinks=False).st_mtime for e in it if e.is_file(follow_symlinks=False)]
+        except OSError:
+            pass
     times += logged
     if not times:
         for name in ("map.md", "log.md"):
@@ -969,7 +977,7 @@ def feedback_form() -> dict | None:
 
 
 def cork_svg() -> str:
-    """コルクの粒を SVG のノイズで作り、地の色に掛け合わせるタイル（design-library knowledge/color/texture.md の「ノイズ＋照明」）。
+    """コルクの粒を SVG のノイズで作り、地の色に掛け合わせるタイル（ノイズと照明の組み合わせ）。
     光だけで凹凸を出すと、しわの寄った革か紙に見えた。コルクは明るさの違う粒がまだらに詰まり、小さな穴が点々とあるので、
     粗いノイズ（.16）を段に切って粒の明暗にし、細かいノイズ（.75）のまれな値だけを暗い穴にする。粒には弱い光で凹凸を足す。
     光の向きは札の影と揃えて左上（azimuth 235）。出力は黒の透けだけで、地の色は palette の cork が決める。
@@ -1034,7 +1042,7 @@ body,main{{background-color:var(--cork);background-image:{texture_url("cork")};b
 body.shelf-imogui .home{{display:none}}
 body.shelf-imogui .home-map{{display:block}}
 body.js main:has(.topic.on) .home-map,body.js main:has(.docview.on) .home-map,main:has(.topic:target) .home-map{{display:none}}
-.home-map .card{{--c:var(--brass)}}
+.home-map .card{{--c:var(--brass);padding-top:30px}}
 .map-head{{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--ivory-line);margin-bottom:8px}}
 .map-crumbs{{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0}}
 .map-crumbs button{{border:0;background:none;padding:4px 0;min-height:28px;cursor:pointer;font-family:var(--head);font-size:14px;color:var(--ivory-sub);letter-spacing:.04em}}
@@ -1055,7 +1063,7 @@ svg.imogui-svg{{display:block;width:100%;height:100%;user-select:none}}
  box-shadow:0 4px 12px -4px {palette.mix("umbra", 70)};transform:translate(-50%,-100%)}}
 .map-hover[hidden]{{display:none}}
 .map-hover span{{font-family:var(--latin);font-size:13.5px;margin-left:6px;color:var(--ivory-line);font-variant-numeric:lining-nums tabular-nums}}
-.map-reset{{position:absolute;right:10px;bottom:8px;min-height:30px;border:1px solid var(--ivory-line);background:var(--ivory-hi);color:var(--sumi);padding:3px 10px;border-radius:2px;cursor:pointer;font-family:var(--head);font-size:12.5px;letter-spacing:.04em}}
+.map-reset{{position:absolute;right:10px;bottom:8px;min-height:30px;border:1px solid var(--ivory-line);background:var(--ivory-hi);color:var(--sumi);padding:3px 10px;border-radius:2px;cursor:pointer;font-family:var(--head);font-size:13px;letter-spacing:.04em}}
 .map-reset:hover{{border-color:var(--sumi)}}
 .map-reset[hidden]{{display:none}}
 .map-reset:focus-visible{{outline:2px solid var(--p-src);outline-offset:2px}}
@@ -1064,17 +1072,19 @@ svg.imogui-svg{{display:block;width:100%;height:100%;user-select:none}}
 .map-dot.rel{{background:var(--p-src)}}
 .map-dot.dashed{{width:9px;height:9px;background:var(--ivory);border:1.5px dashed var(--ivory-sub)}}
 .map-detail-head{{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--ivory-line)}}
-.map-detail-head h2{{margin:0;font-family:var(--head);font-size:18px;font-weight:700;color:var(--sumi)}}
+.map-detail-head h2{{margin:0;font-family:var(--head);font-size:18px;font-weight:700;color:var(--sumi);overflow-wrap:anywhere}}
+.map-detail-head h2:focus{{outline:none}}
+.map-detail-head h2:focus-visible{{outline:2px solid var(--p-src);outline-offset:2px}}
 .map-detail-meta{{font-family:var(--latin);font-size:15.5px;color:var(--ivory-sub);font-variant-numeric:lining-nums tabular-nums}}
-.map-detail-desc{{margin:10px 0 12px;font-size:14.5px;color:var(--ivory-ink);max-width:64ch;line-height:1.7}}
+.map-detail-desc{{margin:10px 0 12px;font-size:14.5px;color:var(--ivory-ink);max-width:64ch;line-height:1.7;overflow-wrap:anywhere}}
 .map-lifted-list{{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-bottom:12px}}
 .map-lifted-list[hidden]{{display:none}}
 .map-lifted-btn{{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;width:100%;text-align:left;padding:9px 12px;
  background:var(--ivory-hi);border:1px solid color-mix(in oklch,var(--amber-dark) 55%,var(--ivory-line));border-radius:2px;cursor:pointer;font:inherit;color:var(--sumi);transition:background .15s,border-color .15s}}
 .map-lifted-btn:hover{{background:color-mix(in oklch,var(--ivory-warm) 55%,var(--ivory-hi));border-color:var(--amber-dark)}}
 .map-lifted-btn:focus-visible{{outline:2px solid var(--p-src);outline-offset:2px}}
-.map-lifted-k{{font-family:var(--head);font-size:12.5px;color:var(--amber-dark);letter-spacing:.06em;margin-right:8px}}
-.map-lifted-t{{font-family:var(--head);font-size:15px;font-weight:700;color:var(--sumi)}}
+.map-lifted-k{{font-family:var(--head);font-size:13px;color:var(--amber-dark);letter-spacing:.06em;margin-right:8px}}
+.map-lifted-t{{font-family:var(--head);font-size:15px;font-weight:700;color:var(--sumi);overflow-wrap:anywhere}}
 .map-lifted-m{{font-size:13px;color:var(--ivory-sub)}}
 .map-children{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 18px;list-style:none;margin:0 0 14px;padding:0;border-top:1px solid var(--ivory-line)}}
 .map-children[hidden]{{display:none}}
@@ -1085,12 +1095,15 @@ svg.imogui-svg{{display:block;width:100%;height:100%;user-select:none}}
 .map-children .nm{{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 .map-children .nm span{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 .map-children .cnt{{font-family:var(--latin);font-size:15px;color:var(--ivory-sub);font-variant-numeric:lining-nums tabular-nums;flex:none}}
+.map-children li.map-more-row{{grid-column:1/-1;border-bottom:0}}
+.map-children button.map-more{{justify-content:center;color:var(--ivory-sub);font-family:var(--head);font-size:13.5px;letter-spacing:.04em}}
+.map-children button.map-more:hover{{color:var(--sumi)}}
 .map-detail-act{{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}}
 .home-map .btn.pri{{border-radius:3px;min-height:38px;padding:0 16px;background:var(--ivory-ink);border-color:var(--ivory-ink);color:var(--ivory-hi)}}
 .home-map .btn.pri:hover{{background:var(--sumi);border-color:var(--sumi)}}
 .home-map .btn.pri:focus-visible{{outline:2px solid var(--p-src);outline-offset:2px}}
 .map-detail-foot{{font-size:13px;color:var(--ivory-sub)}}
-@media (max-width:760px){{.home-map .card{{padding:30px 14px 14px}}.map-stage{{height:340px}}.map-children{{grid-template-columns:minmax(0,1fr)}}.map-children button{{min-height:44px;font-size:14px}}.map-crumbs button{{min-height:36px}}}}
+@media (max-width:760px){{.home-map .card{{padding:30px 14px 14px}}.map-stage{{height:340px}}.map-children{{grid-template-columns:minmax(0,1fr)}}.map-children button{{min-height:44px;font-size:14px}}.map-reset,.map-crumbs button,.home-map .btn.pri{{min-height:44px}}}}
 @media (prefers-reduced-motion:reduce){{.map-lifted-btn{{transition:none}}}}
 .home .card>h3{{margin-top:0}}
 .home .card summary{{color:var(--ivory-sub)}}
@@ -1187,7 +1200,7 @@ header .ttl{font-family:var(--head);font-weight:500;letter-spacing:.04em;font-si
 header .help{flex:none;width:30px;height:30px;border:1px solid var(--line);border-radius:50%;display:grid;place-items:center;color:var(--sub);text-decoration:none;font-size:.85rem}
 header .help:hover,header .help:focus-visible{color:var(--ink);border-color:var(--sub)}
 header .menu{display:none;position:relative;width:40px;height:40px;flex:none;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:0;cursor:pointer}
-/* 2本線が開くと X に変わる（design-library の menu-cross-morph・makery: translateY＋rotate、0.2s ease-out） */
+/* 2本線が開くと X に変わる（translateY＋rotate、0.2s ease-out） */
 header .menu span,header .menu span::before{position:absolute;left:11px;width:18px;height:2px;border-radius:1px;background:var(--ink)}
 header .menu span{top:15px;transition:transform .2s ease-out}
 header .menu span::before{content:"";left:0;top:8px;transition:transform .2s ease-out}
@@ -1313,7 +1326,7 @@ summary{cursor:pointer;color:var(--sub)}
 footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid var(--line);padding-top:12px}
 @media (max-width:760px){
  .layout{grid-template-columns:minmax(0,1fr)}
-  /* Discord 型（takubase の OverlappingPanes に合わせた）。一覧は下に敷き、頭と本文が右へ退いて見せる */
+  /* 重ね合わせペイン型。一覧は下に敷き、頭と本文が右へ退いて見せる */
  /* 上下は画面の安全域（ノッチ・下のバー）の内側に合わせる。Artifact などの枠は :root に安全域ぶんの余白を足すので、
     一覧だけ端まで伸びると本文より上下に大きく見えた（2026-10-21 ユーザーの指摘） */
  /* 下端は画面の下まで伸ばす。本文は下の安全域の奥まで続くので、一覧だけ手前で切ると隙間に後ろの地が見えた */
@@ -1362,7 +1375,7 @@ footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid va
  body.open main,body.dragging main{border-radius:34px 0 0 34px;transition-property:transform}
  body.open header,body.dragging header{border-top-left-radius:34px;transition-property:transform}
  /* 縦にスクロールする要素には、その要素自身に pan-y を宣言する。ブラウザは触れた所から最寄りの
-    スクロールする祖先までしか touch-action を見ず、無いと横の操作をブラウザが取って中断する（takubase の規約） */
+    スクロールする祖先までしか touch-action を見ず、無いと横の操作をブラウザが取って中断する */
  html,body,header,main,aside,.tablewrap,pre{touch-action:pan-y}
  /* 表の箱は、はみ出していなくても横にスクロールする箱として扱われ、横の操作をブラウザが取った（20px で中断）。
     本当にはみ出す表だけスクリプトが横スクロールを戻し、そこから始めた操作は表に譲る */
@@ -1388,7 +1401,7 @@ footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid va
  body.dragging .side-in{transition:none}
  @media (prefers-reduced-motion:reduce){.side-in{filter:none;transform:none;transition:none}}
  .grip{display:none}
- .shade{display:block;position:fixed;inset:0;z-index:2;touch-action:none;background:rgba(72,36,4,.25);transform:translateX(var(--x,0px));transition:transform .25s cubic-bezier(.2,.8,.2,1),opacity .25s cubic-bezier(.2,.8,.2,1);opacity:var(--p,0);pointer-events:none;border:0;padding:0}
+ .shade{display:block;position:fixed;inset:0;z-index:2;touch-action:none;transform:translateX(var(--x,0px));transition:transform .25s cubic-bezier(.2,.8,.2,1),opacity .25s cubic-bezier(.2,.8,.2,1);opacity:var(--p,0);pointer-events:none;border:0;padding:0}
  body.open .shade,body.dragging .shade{pointer-events:auto}
  header .menu{display:inline-block}
  @media (prefers-reduced-motion:reduce){header .menu span,header .menu span::before{transition:none}}
@@ -1399,7 +1412,7 @@ footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid va
  dl.facts dt{padding-right:10px}
  main h2{font-size:1.15rem}
 }
-@media (prefers-reduced-motion:reduce){header,main,.shade,.view,.ptr{transition:none!important}body.refreshing .ptr svg{animation:none}}
+@media (prefers-reduced-motion:reduce){header,main,.shade,.view,.ptr,.tools,.frame,.dochud,.docprint{transition:none!important}body.refreshing .ptr svg{animation:none}}
 /* --- 標本箱（2026-10-21 協議: カードの一式をやめ、大胆さは詳細の紙面1か所に集める） --- */
 /* ロゴは一覧の頭に固定し、項目はその下へ流れて消える（2026-10-21 ユーザーの指摘「ロゴの下をぼけながらフェードアウト」）。
    ロゴの面は一覧の上に重ね、背景のぼかしと地の色を下へ向けて薄くする。一覧はロゴの高さぶん下から始める */
@@ -1408,9 +1421,10 @@ footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid va
 .brand-row{display:flex;align-items:center;justify-content:space-between;gap:10px;align-self:stretch;pointer-events:auto}
 .brand .home-link{position:relative;flex:1 1 auto;min-width:0;height:54px;display:block;border-radius:6px;pointer-events:auto}
 .brand .home-link:focus-visible{outline:2px solid var(--ivory);outline-offset:3px}
-.brand .home-link .lg{position:absolute;left:0;top:0;height:54px;display:flex;align-items:center;
+.brand .home-link .lg{position:absolute;left:0;right:0;top:0;height:54px;max-width:100%;display:flex;align-items:center;
  transition:opacity .22s cubic-bezier(.2,.8,.2,1),transform .22s cubic-bezier(.2,.8,.2,1)}
-.brand .home-link .lg svg{height:52px;width:auto;max-width:100%;display:block}
+.brand .home-link .lg svg{height:auto;max-height:52px;width:auto;max-width:100%;display:block}
+body:not(.js) .shelf-toggle{display:none}
 .brand .home-link .lg[data-brand="imogui"]{opacity:0;transform:translateY(3px);pointer-events:none}
 body.shelf-imogui .brand .home-link .lg[data-brand="imozuru"]{opacity:0;transform:translateY(3px);pointer-events:none}
 body.shelf-imogui .brand .home-link .lg[data-brand="imogui"]{opacity:1;transform:none;pointer-events:auto}
@@ -1432,10 +1446,10 @@ body.shelf-imogui .shelf-toggle .ico[data-to="imozuru"]{opacity:1;transform:none
 body.shelf-imogui .shelf-toggle .pip{border-color:var(--src)}
 @media (hover:hover) and (min-width:761px){.shelf-toggle::after{content:attr(data-tip);position:absolute;top:50%;left:calc(100% + 14px);z-index:6;white-space:nowrap;
  padding:4px 10px;border-radius:6px;background:var(--side-bg);color:var(--ivory);border:1px solid var(--line);
- font:500 12.5px/1.5 var(--head),serif;letter-spacing:.06em;box-shadow:0 4px 12px -4px color-mix(in oklch,var(--umbra) 70%,transparent);
+ font:500 13px/1.5 var(--head),serif;letter-spacing:.06em;box-shadow:0 4px 12px -4px color-mix(in oklch,var(--umbra) 70%,transparent);
  opacity:0;transform:translate(-3px,-50%);transition:opacity .15s,transform .15s;pointer-events:none}
  .shelf-toggle:hover::after,.shelf-toggle:focus-visible::after{opacity:1;transform:translate(0,-50%)}}
-@media (prefers-reduced-motion:reduce){.brand .home-link .lg,.shelf-toggle,.shelf-toggle .ico,.shelf-toggle .pip,.shelf-toggle::after{transition:none}}
+@media (prefers-reduced-motion:reduce){.brand .home-link .lg,.shelf-toggle,.shelf-toggle .ico,.shelf-toggle .ico svg,.shelf-toggle .pip,.shelf-toggle::after{transition:none}.shelf-toggle:active{transform:none}}
 /* 一覧の検索。打つたびに一覧を絞る。iPhone は 16px 未満の入力欄に触れると画面を拡大するので、スマホでは 16px にする */
 .find{position:relative;display:flex;align-items:center;align-self:stretch;margin-top:10px;pointer-events:auto}
 .find .lens{position:absolute;left:11px;color:var(--sub);pointer-events:none}
@@ -1616,12 +1630,12 @@ radial-gradient(farthest-side at 100% 0,color-mix(in oklch,var(--umbra) 50%,tran
 a[data-href]{cursor:pointer}
 /* 右上のボタンは、パソコンでマウスを乗せると名前の札を下に出す（2026-10-22 ユーザーの指摘）。触る画面には乗せる動作が無いので出さない */
 @media (hover:hover){.tbtn::after{content:attr(data-tip);position:absolute;top:calc(100% + 8px);right:0;white-space:nowrap;
- padding:4px 10px;border-radius:6px;background:var(--side-bg);color:var(--ivory);font:500 12.5px/1.5 var(--head),serif;letter-spacing:.08em;
+ padding:4px 10px;border-radius:6px;background:var(--side-bg);color:var(--ivory);font:500 13px/1.5 var(--head),serif;letter-spacing:.08em;
  box-shadow:0 4px 12px -4px color-mix(in oklch,var(--umbra) 70%,transparent);opacity:0;transform:translateY(-3px);
  transition:opacity .15s,transform .15s;pointer-events:none}
  .tbtn:hover::after,.tbtn:focus-visible::after{opacity:1;transform:none}}
-/* アプリとして入れる帯。急ぎの知らせではないので、フォーカスは奪わず、見出しつきの区画として画面の下に出す
-   （design-library parts/alert.md「静的に置く枠は見出しを付けて region」）。閉じたら二度と出さない（右上のボタンは残る）。
+/* アプリとして入れる帯。急ぎの知らせではないため、フォーカスは奪わず、見出しつきの区画（region）として画面の下に出す。
+   閉じたら二度と出さない（右上のボタンは残る）。
    文書を読んでいる間とスマホで一覧を開いている間は、左下のボタンや一覧に重ならないよう出さない */
 .inst-bar{position:fixed;z-index:7;left:max(16px,env(safe-area-inset-left,0px));right:max(16px,env(safe-area-inset-right,0px));
  bottom:max(16px,env(safe-area-inset-bottom,0px));margin-inline:auto;max-width:34rem;display:flex;align-items:center;gap:12px;
@@ -1634,15 +1648,15 @@ a[data-href]{cursor:pointer}
 .inst-bar p{margin:0;font-size:.8rem;line-height:1.55;color:var(--ivory-sub)}
 .inst-bar .x{flex:none;width:36px;height:36px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;background:none;color:var(--ivory-sub);cursor:pointer}
 .inst-bar .x:hover{color:var(--ivory-ink)}
-.inst-bar .x:focus-visible{outline:2px solid var(--beni);outline-offset:1px}
+.inst-bar .x:focus-visible{outline:2px solid var(--p-src);outline-offset:1px}
 /* 押せる面のボタン。主の操作は胡桃材の地に象牙の字、そのほかは線だけ */
 .btn{flex:none;min-height:40px;padding:0 18px;border-radius:99px;border:1px solid var(--ivory-line);background:transparent;color:var(--ivory-ink);
  font:600 .92rem/1 var(--head),serif;letter-spacing:.06em;cursor:pointer;transition:transform .15s}
 .btn.pri{background:var(--side-bg);border-color:var(--side-bg);color:var(--ivory)}
 .btn:active{transform:scale(.96)}
-.btn:focus-visible{outline:2px solid var(--beni);outline-offset:2px}
-/* 小窓（感想と要望・アプリとして入れる手順）。標準の dialog を使い、背後を操作できなくする・Esc で閉じる・中でフォーカスを回すのはブラウザに任せる
-   （parts/modal.md の解剖・APG）。見た目は詳細の札と同じ象牙の紙 */
+.btn:focus-visible{outline:2px solid var(--p-src);outline-offset:2px}
+/* 小窓（感想と要望・アプリとして入れる手順）。標準の dialog を使い、背後を操作できなくする・Esc で閉じる・中でフォーカスを回すのはブラウザに任せる。
+   見た目は詳細の札と同じ象牙の紙 */
 dialog.dlg{width:min(31rem,calc(100vw - 32px));max-height:calc(100dvh - 48px);padding:0;border:0;border-radius:10px;overflow:auto;overscroll-behavior:contain;
  background-color:var(--ivory);background-image:@@PAPER@@;color:var(--ivory-ink);
  box-shadow:0 0 0 1px var(--ivory-line),0 24px 60px -20px color-mix(in oklch,var(--umbra) 90%,transparent)}
@@ -1652,7 +1666,7 @@ dialog.dlg::backdrop{background:color-mix(in oklch,var(--umbra) 55%,transparent)
 .dlg .lead{margin:0 0 16px;font-size:.88rem;color:var(--ivory-sub)}
 .dlg .x{position:absolute;top:12px;right:12px;width:40px;height:40px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;background:none;color:var(--ivory-sub);cursor:pointer}
 .dlg .x:hover{color:var(--ivory-ink)}
-.dlg .x:focus-visible{outline:2px solid var(--beni);outline-offset:1px}
+.dlg .x:focus-visible{outline:2px solid var(--p-src);outline-offset:1px}
 .dlg fieldset{border:0;padding:0;margin:0 0 16px;min-width:0}
 .dlg legend,.dlg .lbl{padding:0;margin-bottom:6px;font:600 .9rem/1.5 var(--head),serif;letter-spacing:.04em}
 .dlg legend small,.dlg .lbl small{font:400 .78rem var(--serif);color:var(--ivory-sub);margin-left:.4em}
@@ -1668,10 +1682,10 @@ dialog.dlg::backdrop{background:color-mix(in oklch,var(--umbra) 55%,transparent)
 dialog.dlg *,.inst-bar *{-webkit-tap-highlight-color:transparent}
 .chips input:active+span{transform:scale(.95)}
 @media (prefers-reduced-motion:reduce){.chips span{transition:none}.chips input:active+span{transform:none}}
-.chips input:focus-visible+span{outline:2px solid var(--beni);outline-offset:2px}
+.chips input:focus-visible+span{outline:2px solid var(--p-src);outline-offset:2px}
 .dlg textarea{display:block;width:100%;min-height:8.5rem;resize:vertical;padding:10px 12px;border:1px solid var(--ivory-line);border-radius:8px;
  background:color-mix(in oklch,var(--glass) 30%,transparent);color:var(--ivory-ink);font:16px/1.7 var(--serif)}
-.dlg textarea:focus-visible{outline:2px solid var(--beni);outline-offset:1px}
+.dlg textarea:focus-visible{outline:2px solid var(--p-src);outline-offset:1px}
 .dlg .what{margin:12px 0 0;font-size:.8rem;line-height:1.6;color:var(--ivory-sub)}
 .dlg .acts{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
 .dlg .done{display:none}
@@ -1690,10 +1704,11 @@ body.dragging .docprint{transition:none}
 /* ダッシュボードの画面ごと刷られたとき（ブラウザの印刷を直接使ったときなど）は、一覧・ボタン・帯・地の質感を刷らない
    （2026-10-25 ユーザーの指摘「pdf印刷の時　文字以外の余計な要素がついてくる」） */
 @media print{
- html,body,main{background:none!important}
- .side,header,.tools,.inst-bar,.docwait,.imz-hud,body.doc .dochud,body.doc .docprint,.ptr,.grip,.shade,.frame,.pager{display:none!important}
+ html,body,main{position:static!important;height:auto!important;overflow:visible!important;inset:auto!important;transform:none!important;background:none!important;padding:0!important}
+ .side,header,.tools,.inst-bar,.docwait,.imz-hud,body.doc .dochud,body.doc .docprint,.ptr,.grip,.shade,.frame,.pager,.map-reset,.map-hover,#imogui-hint,.map-detail-act{display:none!important}
+ .topic::before,.topic::after,.home .card::before,.home .card::after,.home-map .card::before,.home-map .card::after{display:none!important}
+ .topic,.home .card,.home-map .card{background-image:none!important;box-shadow:none!important}
  .layout{display:block!important}
- body.doc main{height:auto!important;overflow:visible!important;padding:0!important}
 }
 /* 画面の図。スマホの図は紙の幅いっぱいでも 340px まで（PC で大きく出しすぎない）。番号の丸は絵の中の印と同じ紅紫 */
 .guide figure.shot{margin:14px 0 18px}.guide figure.shot img{display:block;width:auto;max-width:min(100%,560px);max-height:560px;height:auto;border-radius:8px;
@@ -1732,6 +1747,7 @@ header .menu{background:var(--card2);border-color:var(--line)}
    （main に最大幅を付けると、その右に別の地が縦の帯になって見えた・2026-10-22 ユーザーの指摘「PC 側の UI が終わってる」） */
 @media (min-width:761px){
  header{display:none}
+ .side{z-index:4}
  .layout{min-height:100vh}
  main{max-width:none;padding:74px 28px 64px 24px}
  .view{max-width:60rem;margin-inline:auto}
@@ -1763,11 +1779,11 @@ DOC_STATES = {
 
 
 # 一覧の開閉。広い画面は一覧の右端のつまみをドラッグして幅を変える・畳む（押すだけでも開閉）。
-# 狭い画面は takubase の OverlappingPanes（Discord 型）に合わせ、本文のどこでも横にスワイプして開閉する:
+# 狭い画面は重ね合わせペイン型（Discord 型）に合わせ、本文のどこでも横にスワイプして開閉する:
 #  - 指が 15px 動くまでは何もせず、縦の動きが横の 1.5 倍以上なら縦スクロールに任せる（軸のロック）
 #  - 画面の左右 24px から始めた操作は受けない（iOS の「戻る」スワイプに譲る）
 #  - 0.3px/ms 以上で払えば向きで決め、ゆっくりなら動き始めから 72px で開閉を切り替える
-#    （「半分以上」で決めると 84% 幅の一覧は大きく動かさないと開かない。takubase で実際に戻りが起きた）
+#    （「半分以上」で決めると 84% 幅の一覧は大きく動かさないと開かない）
 #  - 開くと履歴を1つ積み、端末の戻るで閉じる。開いている間は本文に暗い面をかけ、押すと閉じる
 # 幅と開閉は localStorage に覚える。スクリプトが動かなくても一覧は CSS だけで出ている
 SIDE_JS = """(function(){var b=document.body,s=document.getElementById('side'),g=s.querySelector('.grip'),
@@ -1820,12 +1836,12 @@ function enter(){if(!RM&&vw.animate)vw.animate([{opacity:0,transform:'translateY
 // 枠の中身を差し替えるときは location.replace で読む。src を書き換えると履歴が1つ積まれ、端末の戻るで枠の中だけが戻った
 var dv=document.getElementById('docview'),fr=dv.querySelector('iframe'),cur='';
 // 文書の待ちと失敗の札。枠が白いままだと、読み込み中とサーバーの停止が見分けられなかった（2026-10-25）。
-// 0.8秒たっても読み終わらなければ待ちの札を出す（1秒未満の待ちに表示は要らない・design-library animations/loading-family.md）。
+// 0.8秒たっても読み終わらなければ待ちの札を出す（1秒未満の待ちに表示は不要）。
 // 読み終わったら枠の中身を見て、HTML の文書が入っていなければ失敗とする。窓口の 403・404 は文字だけのページ、
 // 手前の Tailscale は止まったサーバーの代わりに中身の無い 502、つながらなければブラウザの失敗の画面で、どれも文書ではない。
 // 理由は同じ URL を問い合わせ直して状態の番号で分ける。WebKit はつながらなかった枠に load を出さず、待ちの札のまま止まったので、
 // 3秒たっても読み終わらなければ窓口の manifest に黙って問い合わせ、届かなければその時点で失敗の札にする（動いていれば文は替えない）。
-// 10秒たっても読み終わらなければ文を替えて、もう一度確かめる（10秒を超える待ちは様子を伝える・同じ loading-family.md の Nielsen 1993）。
+// 10秒たっても読み終わらなければ文を替えて、もう一度確認する（10秒を超える待ちは様子を伝える・Nielsen 1993）。
 // 問い合わせは窓口（--serve）で開いたときだけ行う。
 // 束をほかの置き場に載せたページでは CSP が問い合わせを止めるので、理由を分けずに読み直しだけを出す
 var dw=document.getElementById('docwait'),dwn=dw.querySelector('.nm'),dwh=dw.querySelector('h2'),dwl=dw.querySelector('.lead'),
@@ -1859,9 +1875,10 @@ fr.addEventListener('load',function(){if(!dwp)return;dwp=false;var d=null,q=dwq;
 if(!dwweb||d&&d.contentType==='text/html'&&d.body&&d.body.firstElementChild){dwstop();dwf=false;dv.classList.remove('pend','fail');dw.hidden=true;return}
 if(!dwprb){dwfail('other');return}
 dwstop();if(!dw.hidden)dwset('check');else dwt1=setTimeout(function(){if(q===dwq&&!dwf)dwset('check')},400);dwask(q,cur,'fail')});
+function dec(s){try{return decodeURIComponent(s)}catch(x){return ''}}
 // 読み直しは同じ URL でも頼み直す（show は同じ文書なら何もしないので、ここから直接呼ぶ）
 dwr.addEventListener('click',function(){if(dwr.getAttribute('data-k')==='missing'){location.reload();return}
-dwgo(cur,decodeURIComponent(location.hash.slice(5)))});
+dwgo(cur,dec(location.hash.slice(5)))});
 // ページの中を移るリンク（調査・ヘルプ・ホーム・文書）は、行き先を data-href へ移して href を外す。href があると、
 // マウスを乗せたときにブラウザが左下に行き先を出し、そこに合言葉つきの URL も見えた（2026-10-22 ユーザーの指摘「offれない？」）。
 // スクリプトが動かないときは href のまま普通のリンクとして動く。外したリンクはキーボードで選べるよう tabindex を付ける
@@ -1869,8 +1886,8 @@ document.querySelectorAll('a[href^="#"],a[data-doc]').forEach(function(a){a.setA
 a.setAttribute('role','link');a.tabIndex=0});
 document.addEventListener('keydown',function(e){var a=e.target.closest&&e.target.closest('a[data-href]');if(a&&e.key==='Enter'){e.preventDefault();a.click()}});
 function show(){var h=location.hash,el=null,doc=null;
-if(h.indexOf('#doc/')===0){doc=decodeURIComponent(h.slice(5));if(!document.querySelector('a[data-doc="'+CSS.escape(doc)+'"]'))doc=null}
-else el=h.length>1&&document.getElementById(decodeURIComponent(h.slice(1)));
+if(h.indexOf('#doc/')===0){doc=dec(h.slice(5));if(!doc||!document.querySelector('a[data-doc="'+CSS.escape(doc)+'"]'))doc=null}
+else{var tid=h.length>1?dec(h.slice(1)):'';el=tid?document.getElementById(tid):null}
 document.querySelectorAll('.topic.on').forEach(function(t){if(t!==el)t.classList.remove('on')});if(el&&el.classList.contains('topic'))el.classList.add('on');
 dv.classList.toggle('on',!!doc);b.classList.toggle('doc',!!doc);
 var curKey='';
@@ -2080,8 +2097,8 @@ if(e.key==='Enter'&&shown.length){e.preventDefault();fi.blur();shown[0].a.click(
 else if(e.key==='Escape'&&fi.value){fi.value='';refilter()}});
 function syncShelfUI(){var imogui=shelf==='imogui';b.classList.toggle('shelf-imogui',imogui);
 var nImz=shTog?shTog.getAttribute('data-imozuru-count')||'':'',nImg=shTog?shTog.getAttribute('data-imogui-count')||'':'';
-if(shTog){shTog.setAttribute('aria-pressed',String(imogui));
-shTog.setAttribute('aria-label',imogui?'imozuru（調査 '+nImz+' 件）へ切り替え':'imogui（洞察 '+nImg+' 件）へ切り替え');
+var hl=s.querySelector('.home-link');if(hl)hl.setAttribute('aria-label',imogui?'imogui 知識の地図へ':'imozuru ホームへ');
+if(shTog){shTog.setAttribute('aria-label',imogui?'imozuru（調査 '+nImz+' 件）へ切り替え':'imogui（洞察 '+nImg+' 件）へ切り替え');
 shTog.setAttribute('data-tip',imogui?'imozuru · '+nImz+'件':'imogui · 洞察'+nImg+'件')}
 fi.placeholder=imogui?(nImg?'洞察 '+nImg+' 件から検索':'洞察レポートを検索'):(nImz?nImz+' 件から検索':'トピック・用語・人・媒体')}
 function setShelf(next,announce){shelf=next==='imogui'?'imogui':'imozuru';try{localStorage.setItem(KS,shelf)}catch(x){}
@@ -2090,7 +2107,9 @@ if(announce)live.textContent=shelf+' を表示（'+shown.length+'件）'}
 if(shTog)shTog.addEventListener('click',function(){setShelf(shelf==='imogui'?'imozuru':'imogui',true)});
 // 知識の地図の詳細札から、該当カテゴリのトピック絞り込み・洞察/トピック遷移を受ける
 addEventListener('imogui:filter-category',function(e){var q=e.detail&&typeof e.detail.query==='string'?e.detail.query:'';
-if(!q)return;setShelf('imozuru',false);fi.value=q;refilter();if(m.matches)setOpen(true)});
+if(!q)return;setShelf('imozuru',false);fi.value=q;refilter();
+if(m.matches){setOpen(true)}else if(b.classList.contains('collapsed')){b.classList.remove('collapsed');b.style.setProperty('--side',last+'px');st(String(last))}
+fi.focus()});
 addEventListener('imogui:open-hash',function(e){var h=e.detail&&typeof e.detail.hash==='string'?e.detail.hash:'';
 if(!h)return;var closing=m.matches&&b.classList.contains('open');swap(h,closing?function(){pushed=false;setOpen(false)}:null)});
 if(shNone)shNone.querySelector('button').addEventListener('click',function(){setShelf('imozuru',true);if(shTog)shTog.focus()});
@@ -2112,7 +2131,7 @@ var sw=null;as.addEventListener('touchstart',function(e){sw=e.touches.length===1
 as.addEventListener('touchend',function(e){if(!sw||!m.matches)return;var c=e.changedTouches[0],dx=c.clientX-sw.x,dy=c.clientY-sw.y;sw=null;
 if(Math.abs(dy)>48&&Math.abs(dy)>1.5*Math.abs(dx)){var d=dy<0?1:-1;go(pi+d,d)}});
 function current(){var h=location.hash,key='';
-if(h.indexOf('#doc/')===0){var ps=decodeURIComponent(h.slice(5)).split('/');key=ps[0]==='insights'&&ps[1]?'insights/'+ps[1]:ps[0]}
+if(h.indexOf('#doc/')===0){var dc=dec(h.slice(5));if(dc){var ps=dc.split('/');key=ps[0]==='insights'&&ps[1]?'insights/'+ps[1]:ps[0]}}
 for(var i=0;i<shown.length;i++)if(shown[i].a.getAttribute('data-href')===h||(key&&shown[i].slug===key))return shown[i];return null}
 // 選んでいる調査が今のページに無いとき（直接 #t-… で開いた・戻るで戻った）は、それが載るページへ移る
 function follow(){var c=current();if(!c||pages[pi].indexOf(c)>=0)return;for(var i=0;i<pages.length;i++)if(pages[i].indexOf(c)>=0){go(i,i>pi?1:-1);return}}
@@ -2125,12 +2144,12 @@ if(document.fonts&&document.fonts.ready)document.fonts.ready.then(function(){pag
 
 # アプリとして入れる・感想と要望を送る・文書を PDF で保存する（2026-10-25 ユーザーの指摘）。SIDE_JS とは別に置き、同じくハッシュで許す
 FEATURE_JS = r"""(function(){var b=document.body,RM=matchMedia('(prefers-reduced-motion:reduce)');
-// 出る・消えるの動き（design-library animations/modal-family.md: 開くは下から 16px・0.97 倍から約 0.3 秒で減速、閉じるは 0.2 秒で加速して去る。
+// 出る・消えるの動き（開くは下から 16px・0.97 倍から約 0.3 秒で減速、閉じるは 0.2 秒で加速して去る。
 // 開くのと同じ長さで閉じると、操作のあとに待たされる）
 function rise(el,out,done){if(RM.matches||!el.animate){if(done)done();return}
 var a=el.animate(out?[{opacity:1,transform:'none'},{opacity:0,transform:'translateY(10px)'}]:[{opacity:0,transform:'translateY(16px) scale(.97)'},{opacity:1,transform:'none'}],
 {duration:out?200:300,easing:out?'cubic-bezier(.55,0,1,.45)':'cubic-bezier(.2,.8,.2,1)'});if(done)a.onfinish=done}
-// 小窓は標準の dialog。閉じたらフォーカスを開いたボタンへ戻す（parts/modal.md・APG）
+// 小窓は標準の dialog。閉じたらフォーカスを開いたボタンへ戻す
 function openD(d){d._from=document.activeElement;d.showModal();rise(d,false)}
 function closeD(d){if(d.open&&!d._closing){d._closing=true;rise(d,true,function(){d._closing=false;d.close()})}}
 document.querySelectorAll('dialog.dlg').forEach(function(d){
@@ -2217,22 +2236,29 @@ function enrich(raw,parent,depth){
   var lks=Array.isArray(raw.links)?raw.links:[];
   var n={id:String(raw.id||''),name:String(raw.name||''),desc:String(raw.desc||''),muted:raw.muted===true,
     parent:parent,depth:depth,children:[],insights:ins,topics:tps,links:lks,count:Number.isFinite(raw.count)?raw.count:0};
+  var insSet=Object.create(null);
+  ins.forEach(function(item){if(item)insSet[item.doc||item.slug]=true});
   if(kids.length){
     n.children=kids.map(function(c){return enrich(c,n,depth+1)});
     var ownSet=Object.create(null);
     tps.forEach(function(t){if(t&&t.slug)ownSet[t.slug]=true});
-    n.children.forEach(function(c){Object.keys(c._slugs).forEach(function(s){ownSet[s]=true})});
+    n.children.forEach(function(c){
+      Object.keys(c._slugs).forEach(function(s){ownSet[s]=true});
+      Object.keys(c._insDocs).forEach(function(d){insSet[d]=true});
+    });
     n._slugs=ownSet;
+    n._insDocs=insSet;
     var uCnt=Object.keys(ownSet).length;
     n.totalCount=uCnt>0?uCnt:n.children.reduce(function(s,c){return s+c.totalCount},0);
-    n.insightCount=ins.length+n.children.reduce(function(s,c){return s+c.insightCount},0);
+    n.insightCount=Object.keys(insSet).length;
     n.catCount=(depth>0&&!n.muted?1:0)+n.children.reduce(function(s,c){return s+c.catCount},0);
   }else{
     var leafSet=Object.create(null);
     tps.forEach(function(t){if(t&&t.slug)leafSet[t.slug]=true});
     n._slugs=leafSet;
+    n._insDocs=insSet;
     n.totalCount=n.count>0?n.count:tps.length;
-    n.insightCount=ins.length;
+    n.insightCount=Object.keys(insSet).length;
     n.catCount=depth>0&&!n.muted?1:0;
   }
   nodeMap[n.id]=n;
@@ -2418,7 +2444,7 @@ function drawPack(){
       if(!focusSub[a.id]||!focusSub[b.id])return;
       var ax0=tx(a.x),ay0=ty(a.y),bx0=tx(b.x),by0=ty(b.y),ar=a.r*k,br=b.r*k;
       var dx=bx0-ax0,dy=by0-ay0,dist=Math.hypot(dx,dy);
-      if(dist<ar+br+3)return;
+      if(dist<ar+br-0.5)return;
       var ux=dx/dist,uy=dy/dist,gap=dist-ar-br;
       var ang=gap<20?0.26:0.08,cs=Math.cos(ang),sn=Math.sin(ang);
       var ax=ax0+(ux*cs-uy*sn)*ar,ay=ay0+(uy*cs+ux*sn)*ar;
@@ -2467,7 +2493,7 @@ function drawPack(){
       var ltw=lines.reduce(function(m,s){return Math.max(m,estTextWidth(s,lfs))},0);
       var showCnt=relDepth===1&&sr>=30;
       var lh=lfs+3,bh=lines.length*lh+(showCnt?16:2);
-      if(bh>sr*1.7)showCnt=false;
+      if(showCnt&&bh>sr*1.7){showCnt=false;bh=lines.length*lh+2}
       var lbox={x:cx-ltw/2,y:cy-bh/2,w:ltw,h:bh};
       if(placed.some(function(b){return hitBox(lbox,b,2)}))return;
       placed.push(lbox);
@@ -2481,7 +2507,7 @@ function drawPack(){
       });
       if(showCnt){
         var t2=svgNode('text',{x:cx.toFixed(1),y:(startY+lines.length*lh+3).toFixed(1),'text-anchor':'middle','font-family':'var(--latin)','font-size':sr>=46?14.5:12.5,
-          fill:'var(--ivory-sub)',stroke:'var(--ivory-hi)','stroke-width':'2.5','paint-order':'stroke'});
+          style:'font-variant-numeric:lining-nums tabular-nums',fill:'var(--ivory-sub)',stroke:'var(--ivory-hi)','stroke-width':'2.5','paint-order':'stroke'});
         t2.textContent=String(n.totalCount);
         lg.appendChild(t2);
       }
@@ -2491,8 +2517,9 @@ function drawPack(){
   svgEl.appendChild(cLayer);svgEl.appendChild(lLayer);
 }
 
+var expandedNodeId=null;
 function zoomTo(target,instant){
-  focusNode=target;selectedNode=target;hoverEl.hidden=true;
+  focusNode=target;selectedNode=target;expandedNodeId=null;hoverEl.hidden=true;
   var end={x:target.x,y:target.y,r:target.r};
   cancelAnimationFrame(animId);
   var rm=matchMedia('(prefers-reduced-motion:reduce)').matches;
@@ -2500,7 +2527,7 @@ function zoomTo(target,instant){
   var start={x:view.x,y:view.y,r:view.r},t0=performance.now(),dur=300;
   renderDetail();
   (function tick(now){
-    var p=Math.min(1,(now-t0)/dur),e=1-Math.pow(1-p,3);
+    var p=Math.max(0,Math.min(1,(now-t0)/dur)),e=1-Math.pow(1-p,3);
     view={x:start.x+(end.x-start.x)*e,y:start.y+(end.y-start.y)*e,r:start.r+(end.r-start.r)*e};
     drawPack();
     if(p<1)animId=requestAnimationFrame(tick);
@@ -2557,8 +2584,9 @@ function renderDetail(){
   }else{dLifted.hidden=true}
 
   dChildren.textContent='';
+  var hasRows=false;
   if(target.children.length){
-    dChildren.hidden=false;
+    hasRows=true;
     target.children.forEach(function(ch){
       var li=document.createElement('li'),bt=document.createElement('button');bt.type='button';
       var nm=document.createElement('span');nm.className='nm';
@@ -2566,12 +2594,17 @@ function renderDetail(){
       var txt=document.createElement('span');txt.textContent=ch.name;nm.appendChild(txt);
       var cnt=document.createElement('span');cnt.className='cnt';cnt.textContent=String(ch.totalCount);
       bt.append(nm,cnt);
-      bt.addEventListener('click',function(){if(ch.children.length)zoomTo(ch,false);else{selectedNode=ch;renderDetail();drawPack()}});
+      bt.addEventListener('click',function(){
+        if(ch.children.length){zoomTo(ch,false);dTitle.focus({preventScroll:true})}
+        else{selectedNode=ch;expandedNodeId=null;renderDetail();drawPack();dTitle.focus({preventScroll:true})}
+      });
       li.appendChild(bt);dChildren.appendChild(li);
     });
-  }else if(target.topics.length){
-    dChildren.hidden=false;
-    target.topics.slice(0,24).forEach(function(tp){
+  }
+  if(target.topics.length){
+    hasRows=true;
+    var limit=expandedNodeId===target.id?target.topics.length:24;
+    target.topics.slice(0,limit).forEach(function(tp){
       var li=document.createElement('li'),bt=document.createElement('button');bt.type='button';
       var nm=document.createElement('span');nm.className='nm';
       if(tp.doc){var dot=document.createElement('i');dot.className='map-dot accent';dot.setAttribute('aria-hidden','true');nm.appendChild(dot)}
@@ -2583,7 +2616,15 @@ function renderDetail(){
       });
       li.appendChild(bt);dChildren.appendChild(li);
     });
-  }else{dChildren.hidden=true}
+    if(target.topics.length>limit){
+      var mli=document.createElement('li');mli.className='map-more-row';
+      var mbt=document.createElement('button');mbt.type='button';mbt.className='map-more';
+      mbt.textContent='ほか '+(target.topics.length-limit)+' 件を表示';
+      mbt.addEventListener('click',function(){expandedNodeId=target.id;renderDetail()});
+      mli.appendChild(mbt);dChildren.appendChild(mli);
+    }
+  }
+  dChildren.hidden=!hasRows;
 
   if(target.insights.length){
     var topIns=target.insights[0];
@@ -2603,6 +2644,7 @@ function renderDetail(){
 }
 
 svgEl.addEventListener('pointermove',function(e){
+  if(e.pointerType==='touch')return;
   var cid=e.target&&e.target.getAttribute?e.target.getAttribute('data-nid'):null;
   if(!cid){hoverEl.hidden=true;return}
   var n=nodeMap[cid];
@@ -2620,10 +2662,17 @@ svgEl.addEventListener('click',function(e){
   var cid=e.target&&e.target.getAttribute?e.target.getAttribute('data-nid'):null;
   if(!cid){if(focusNode&&focusNode.parent)zoomTo(focusNode.parent,false);return}
   var n=nodeMap[cid];if(!n)return;
-  if(n.children.length){if(n===focusNode&&n.parent)zoomTo(n.parent,false);else zoomTo(n,false)}
-  else{selectedNode=n;renderDetail();drawPack()}
+  if(n.children.length){
+    if(n===focusNode){
+      if(selectedNode&&selectedNode!==focusNode){selectedNode=focusNode;expandedNodeId=null;renderDetail();drawPack()}
+      else if(n.parent){zoomTo(n.parent,false)}
+    }else{zoomTo(n,false)}
+  }else{selectedNode=n;expandedNodeId=null;renderDetail();drawPack()}
 });
 resetBtn.addEventListener('click',function(){zoomTo(rootNode,false)});
+mapSec.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&focusNode&&focusNode.parent){e.preventDefault();zoomTo(focusNode.parent,false)}
+});
 
 rootNode=enrich(payload.root,null,0);
 layoutPack(rootNode);
@@ -2676,7 +2725,7 @@ def offline_html() -> str:
            ".acts{margin-top:16px}"
            ".btn{min-height:40px;padding:0 18px;border-radius:99px;border:1px solid var(--side-bg);background:var(--side-bg);color:var(--ivory);"
            "font:600 .92rem/1 var(--head);letter-spacing:.06em;cursor:pointer;transition:transform .15s}"
-           ".btn:active{transform:scale(.96)}.btn:focus-visible{outline:2px solid var(--beni);outline-offset:2px}"
+           ".btn:active{transform:scale(.96)}.btn:focus-visible{outline:2px solid var(--p-src);outline-offset:2px}"
            "@media (prefers-reduced-motion:reduce){.in{animation:none}.bar::before{animation:none;left:34%}.btn{transition:none}}")
     return (f'<!doctype html>\n<html lang="ja"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n'
@@ -2899,7 +2948,7 @@ REASON_MEANING = {
 
 def sentence_lines(markup: str) -> str:
     """説明の文の形をそろえる。項目の最後の文に句点が無ければ付け（同「。をさいごにつけてない部分はつける」）、
-    文の終わり（。）ごとに改行を入れて1文ずつ行に分ける（同「ヘルプ画面の改行が　もっとしていいとおもう」・ja-writing の改行の段）。
+    文の終わり（。）ごとに改行を入れて1文ずつ行に分ける（同「ヘルプ画面の改行が　もっとしていいとおもう」）。
     タグの中（画像の alt など）と、図の番号の説明（ol.legend）には改行を入れない。番号1つの説明は短く、
     途中で折ると番号との対応が崩れて見えた（同「同じ数字の中なら改行しない」）"""
     markup = re.sub(r"([^。>\s])</li>", r"\1。</li>", markup)
@@ -2945,9 +2994,9 @@ def guide_html(topics: list[dict]) -> str:
                           for dev in ("sp", "pc"))
     shots = "".join(f'<details class="more" data-dev="{dev}" open><summary>{label}</summary><div class="more-body">{html_}</div></details>'
                     for dev, label, html_ in (("sp", "スマホの画面", shots_sp), ("pc", "パソコンの画面", shots_pc)) if html_)
-    parts = ('<ul class="parts"><li><b>ホーム</b>最初に表示される画面です。全トピックの集計として、終了理由・原文の取得元・周回数の内訳を並べます</li>'
-             '<li><b>サイドバー</b>トピックを新しい順に並べます。パソコンでは常に表示し、スマホでは左上のボタンで表示します。左端の色の帯は終了理由の分類です</li>'
-             '<li><b>トピック詳細</b>サイドバーで選択したトピックの記録と文書です</li></ul>')
+    parts = ('<ul class="parts"><li><b>ホーム</b>最初に表示される画面です。imozuru では全トピックの集計（終了理由・原文の取得元・周回数）を並べ、imogui へ切り替えると階層ごとの知識の地図（ズーム包含円図譜）を表示します</li>'
+             '<li><b>サイドバー</b>トピックや洞察レポートを新しい順に並べます。上部の円形ボタンで imozuru（調査一覧）と imogui（洞察一覧）を切り替えられます。パソコンでは常に表示し、スマホでは左上のボタンで表示します</li>'
+             '<li><b>トピック詳細</b>サイドバーで選択したトピックや横断洞察の記録と文書です</li></ul>')
 
     def more(summary: str, body: str) -> str:
         return f'<details class="more"><summary>{summary}</summary><div class="more-body">{body}</div></details>'
@@ -2961,13 +3010,15 @@ def guide_html(topics: list[dict]) -> str:
         ("各周の終了時に、継続か終了かを判断します。全論点に原文が付く、新規の資料が出現しなくなる、などの条件で終了します", "終了理由"),
         ("原文の抜き書きと、解説付きの詳細レポートを作成して提出し、結果が感覚と合致したかを依頼者に確認します", "文書・ユーザーの反応")))
     ops_sp = ("<li>サイドバーは、左上のボタンを押すか、本文を右へスワイプすると表示されます。左へスワイプするか、暗転した本文を押すと閉じます</li>"
-              "<li>サイドバー上部の検索欄は、題名・疑問・用語・人物・媒体を対象に検索します。ひらがなやローマ字でも一致します</li>"
+              "<li>サイドバー上部の円形ボタンを押すと、imozuru（調査一覧）と imogui（洞察一覧・知識の地図）を切り替えられます</li>"
+              "<li>サイドバー上部の検索欄は、題名・疑問・用語・人物・媒体・カテゴリを対象に検索します。ひらがなやローマ字でも一致します</li>"
               "<li>サイドバーのページは、サイドバー表示中の右端の帯にある、× の下のボタンで送ります。サイドバーを上下にスワイプしても送れます（上へスワイプで次のページ）。番号を押すと直接入力できます</li>"
               "<li>画面の最上部で下へ引くと、記録を再読み込みします</li>"
               "<li>文書はトピック詳細の枠内に表示されます。左下のボタンでトピック詳細へ戻ります</li>")
     ops_pc = ("<li>サイドバー右端のつまみをドラッグすると幅を調整でき、押すと折り畳みます</li>"
+              "<li>サイドバー上部の円形ボタンを押すと、imozuru（調査一覧）と imogui（洞察一覧・知識の地図）を切り替えられます</li>"
               "<li>サイドバーのページは、サイドバー下端のボタンか、サイドバーの上でのホイール操作で送ります。番号を押すと直接入力できます</li>"
-              "<li>サイドバー上部のロゴを押すと、ホームへ移動します</li>"
+              "<li>サイドバー上部のロゴを押すと、ホーム（imogui 棚では知識の地図）へ移動します</li>"
               "<li>配信した画面（<code>--serve</code>）を Chrome か Edge で開くと、右上の入れるボタンでアプリとして入れられます。タスクバーやスタートメニューから、ブラウザを開かずに起動できます</li>")
     # 両方の端末に共通の操作（2026-10-25 ユーザーの指摘「pdf出力」「フィードバック、レビュー送るモーダル」）
     ops_both = ("<li>文書の表示中は、左下の2つ目のボタンで、その文書を PDF で保存（印刷）できます。根拠の引用は開いた状態で印刷されます</li>"
@@ -2988,7 +3039,7 @@ def guide_html(topics: list[dict]) -> str:
               f"<li>周回数: <code>log.md</code> の「N周目」の見出しと検索の記録から集計します。0周目（地図作成）は含みません。{n}件中 {with_rounds}件に記録があります</li>"
               f"<li>取得元: <code>map.md</code> の原文の表の URL を、媒体ごとに集計します。ホームには上位{SHOWN_HOSTS}件を表示します。{n}件中 {with_hosts}件に記録があります</li>"
               f"<li>検索と取得: <code>queries.jsonl</code> と <code>fetch-log.jsonl</code> から集計します。{fetch}</li>"
-              f"<li>終了理由・ユーザーの反応: 台帳（<code>--runs</code> で指定する <code>evals/runs.md</code>）から読み取ります。台帳に無いトピックは「記録欠落」「記録なし」となります。{n}件中 {with_reason}件に記録があります</li>"
+              f"<li>終了理由・ユーザーの反応: 実行台帳（<code>--runs</code> で指定する Markdown 表）から読み取ります。台帳に無いトピックは「記録欠落」「記録なし」となります。{n}件中 {with_reason}件に記録があります</li>"
               "<li>台帳記載の周回数・原文数が集計値と異なる場合のみ、括弧で台帳の値を併記します</li>"
               "<li>「記録なし」は、0 と区別するための表示です</li></ul>")
     return sentence_lines(f"""<h2><span lang="en">imozuru</span> 調査記録とは</h2>
@@ -3004,7 +3055,7 @@ def guide_html(topics: list[dict]) -> str:
 <p>PC で配信した画面を、スマホのブラウザで閲覧できます。</p>
 {more("手順", phone)}</div>
 <div class="card"><h3>分類と状態</h3>
-{more("終了理由の分類", f'<p>imozuru はトピックごとに、終了理由などを台帳（<code>evals/runs.md</code>）へ1行記録します。その「調査を区切った理由」の文に「判定語」のいずれかが含まれれば、その分類とします。上の行ほど優先して判定します。元の文は各トピック詳細に掲載しています。</p><div class="tablewrap"><table><thead><tr><th>分類</th><th>意味</th><th>判定語</th></tr></thead><tbody>{rules}</tbody></table></div>')}
+{more("終了理由の分類", f'<p>imozuru はトピックごとに、終了理由などを実行台帳（<code>--runs</code> で指定する Markdown 表）へ1行記録します。その「調査を区切った理由」の文に「判定語」のいずれかが含まれれば、その分類とします。上の行ほど優先して判定します。元の文は各トピック詳細に掲載しています。</p><div class="tablewrap"><table><thead><tr><th>分類</th><th>意味</th><th>判定語</th></tr></thead><tbody>{rules}</tbody></table></div>')}
 {more("調査の論点の状態", "<p>トピック詳細の「調査の論点」で、各論点の先頭に付く印です。</p>" + claims)}</div>
 <div class="card"><h3>集計方法</h3>
 <p>数値はすべて、各トピックのフォルダの記録から機械的に集計しています。</p>
@@ -3060,29 +3111,33 @@ def build_map_data(topics: list[dict], cats: dict[str, dict], cross_insights: li
         ins_list = []
         seen_ins: set[str] = set()
         for ins_slug in entry["insights"]:
-            if ins_slug in cross_by_slug and ins_slug not in seen_ins:
+            if ins_slug in cross_by_slug:
                 ins = cross_by_slug[ins_slug]
-                seen_ins.add(ins_slug)
-                used_cross.add(ins_slug)
-                ins_list.append({
-                    "slug": ins["slug"],
-                    "title": ins["title"],
-                    "doc": f'{ins["doc_prefix"]}/insight.html',
-                    "meta": cross_meta(ins),
-                    "stale": stale_label(ins) if ins["insight_stale"] else "",
-                })
+                doc_id = f'{ins["doc_prefix"]}/insight.html'
+                if doc_id not in seen_ins:
+                    seen_ins.add(doc_id)
+                    used_cross.add(ins_slug)
+                    ins_list.append({
+                        "slug": ins["slug"],
+                        "title": ins["title"],
+                        "doc": doc_id,
+                        "meta": cross_meta(ins),
+                        "stale": stale_label(ins) if ins["insight_stale"] else "",
+                    })
         # カテゴリに明示リンクされていない横断洞察でも category フィールド一致なら抽出する
         for ins in cross_insights:
-            if ins.get("category") == cid and ins["slug"] not in seen_ins:
-                seen_ins.add(ins["slug"])
-                used_cross.add(ins["slug"])
-                ins_list.append({
-                    "slug": ins["slug"],
-                    "title": ins["title"],
-                    "doc": f'{ins["doc_prefix"]}/insight.html',
-                    "meta": cross_meta(ins),
-                    "stale": stale_label(ins) if ins["insight_stale"] else "",
-                })
+            if ins.get("category") == cid:
+                doc_id = f'{ins["doc_prefix"]}/insight.html'
+                if doc_id not in seen_ins:
+                    seen_ins.add(doc_id)
+                    used_cross.add(ins["slug"])
+                    ins_list.append({
+                        "slug": ins["slug"],
+                        "title": ins["title"],
+                        "doc": doc_id,
+                        "meta": cross_meta(ins),
+                        "stale": stale_label(ins) if ins["insight_stale"] else "",
+                    })
         for slug in entry["topics"]:
             t = topic_by_slug.get(slug)
             if not t:
@@ -3090,12 +3145,12 @@ def build_map_data(topics: list[dict], cats: dict[str, dict], cross_insights: li
             assigned.add(slug)
             doc_path = f"{slug}/insight.html" if t.get("has_insight") else None
             direct_topics.append({"slug": slug, "title": title_of(t), "doc": doc_path})
-            if t.get("has_insight") and slug not in seen_ins:
-                seen_ins.add(slug)
+            if t.get("has_insight") and doc_path not in seen_ins:
+                seen_ins.add(doc_path)
                 ins_list.append({
                     "slug": slug,
                     "title": title_of(t),
-                    "doc": f"{slug}/insight.html",
+                    "doc": doc_path,
                     "meta": f'単一トピック · 原文 {t["sources"]} 本',
                     "stale": stale_label(t) if t.get("insight_stale") else "",
                 })
@@ -3130,7 +3185,7 @@ def build_map_data(topics: list[dict], cats: dict[str, dict], cross_insights: li
             })
     if unassigned_topics:
         root_children.append({
-            "id": "__unassigned__",
+            "id": ":unassigned",
             "name": "未分類の束",
             "desc": f"まだ棚へ仕分けていない {len(unassigned_topics)} トピック。まとまりが見えた順に棚へ加えます。",
             "count": len(unassigned_topics),
@@ -3155,14 +3210,14 @@ def build_map_data(topics: list[dict], cats: dict[str, dict], cross_insights: li
     insight_total = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights)
     root_desc = (
         f"分類済みの {len(cats)} 棚と未分類の束。気になる塊を押すと中へ拡大します。"
-        if cats else "棚（shelf.json）はまだ未作成です。imogui の shelf で親子の棚を組むとここに階層が現れます。"
+        if cats else "棚はまだ未作成です。imogui の shelf で親子の棚を組むとここに階層が現れます。"
     )
     return {
         "totalTopics": len(topics),
         "totalInsights": insight_total,
         "totalCats": len(cats),
         "root": {
-            "id": "root",
+            "id": ":root",
             "name": "知識の地図",
             "desc": root_desc,
             "count": len(topics),
@@ -3182,6 +3237,7 @@ def map_home_html(topics: list[dict], cats: dict[str, dict], cross_insights: lis
     raw_json = esc(json.dumps(data, ensure_ascii=False))
     return (
         f'<section class="home-map" id="imogui-map" aria-label="知識の地図" data-map="{raw_json}">'
+        '<h1 class="sr">imogui 知識の地図</h1>'
         '<div class="card">'
         '<div class="map-head">'
         '<nav class="map-crumbs" id="imogui-crumbs" aria-label="現在位置"></nav>'
@@ -3190,9 +3246,9 @@ def map_home_html(topics: list[dict], cats: dict[str, dict], cross_insights: lis
         '<div class="map-subbar">'
         '<span id="imogui-hint">円を押すと中へ拡大します</span>'
         '<div class="map-legend-items">'
-        '<span><i class="map-dot accent"></i>共通原理あり</span>'
-        '<span><i class="map-dot rel"></i>選択中の共有関係</span>'
-        '<span><i class="map-dot dashed"></i>未分類の束</span>'
+        '<span><i class="map-dot accent" aria-hidden="true"></i>共通原理あり</span>'
+        '<span><i class="map-dot rel" aria-hidden="true"></i>選択中の共有関係</span>'
+        '<span><i class="map-dot dashed" aria-hidden="true"></i>未分類の束</span>'
         '</div>'
         '</div>'
         '<div class="map-stage" id="imogui-stage">'
@@ -3201,14 +3257,14 @@ def map_home_html(topics: list[dict], cats: dict[str, dict], cross_insights: lis
         '<button type="button" class="map-reset" id="imogui-reset" hidden>全体へ戻る</button>'
         '</div>'
         '</div>'
-        '<div class="card" aria-label="選択中の棚の詳細">'
-        '<div class="map-detail-head"><h2 id="imogui-d-title"></h2><span class="map-detail-meta" id="imogui-d-meta"></span></div>'
+        '<section class="card" aria-label="選択中の棚の詳細">'
+        '<div class="map-detail-head"><h2 id="imogui-d-title" tabindex="-1"></h2><span class="map-detail-meta" id="imogui-d-meta"></span></div>'
         '<p class="map-detail-desc" id="imogui-d-desc"></p>'
         '<div class="map-lifted-list" id="imogui-d-lifted" hidden></div>'
         '<ul class="map-children" id="imogui-d-children" hidden></ul>'
         '<div class="map-detail-act"><button type="button" class="btn pri" id="imogui-d-cta" hidden></button>'
         '<span class="map-detail-foot" id="imogui-d-foot"></span></div>'
-        '</div>'
+        '</section>'
         '</section>'
     )
 
@@ -3325,8 +3381,8 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
     """served は窓口（--serve）から返すとき。アプリとして入れる指定（manifest）を付ける。ファイルに書き出すページは入れられないので付けない"""
     form = feedback_form()
     # 公開版の外で動かしたときなど、SVG が無ければ文字へフォールバックする
-    logo_imz = inline_svg(LOGO_LIGHT, LOGO, '<span class="ttl">imozuru</span>', label="imozuru")
-    logo_img = inline_svg(LOGO_IMOGUI_LIGHT, LOGO_IMOGUI, '<span class="ttl">imogui</span>', label="imogui")
+    logo_imz = inline_svg(LOGO_LIGHT, LOGO, '<span class="ttl" aria-hidden="true">imozuru</span>', decorative=True)
+    logo_img = inline_svg(LOGO_IMOGUI_LIGHT, LOGO_IMOGUI, '<span class="ttl" aria-hidden="true">imogui</span>', decorative=True)
     sym_imz = inline_svg(SYMBOL_LIGHT, None, '<span aria-hidden="true">Z</span>', decorative=True)
     sym_img = inline_svg(SYMBOL_IMOGUI_LIGHT, None, '<span aria-hidden="true">G</span>', decorative=True)
     cats = load_shelf(root)
@@ -3350,10 +3406,10 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
     insight_count = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights)
     brand_row = (
         '<div class="brand-row">'
-        f'<a class="home-link" href="#" aria-label="ホームへ"><span class="lg" data-brand="imozuru">{logo_imz}</span>'
+        f'<a class="home-link" href="#" aria-label="imozuru ホームへ"><span class="lg" data-brand="imozuru">{logo_imz}</span>'
         f'<span class="lg" data-brand="imogui">{logo_img}</span></a>'
         f'<button type="button" class="shelf-toggle" id="shelf-toggle" data-shelf-toggle '
-        f'data-imozuru-count="{len(topics)}" data-imogui-count="{insight_count}" aria-pressed="false" '
+        f'data-imozuru-count="{len(topics)}" data-imogui-count="{insight_count}" '
         f'aria-label="imogui（洞察 {insight_count} 件）へ切り替え" data-tip="imogui · 洞察{insight_count}件">'
         f'<span class="ico" data-to="imogui">{sym_img}</span>'
         f'<span class="ico" data-to="imozuru">{sym_imz}</span>'

@@ -1601,6 +1601,37 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(json.loads(out)["insights"][0]["stale"])
 
+            # 2 ホップ先に不在の親がある壊れた shelf.json でも KeyError で落ちず CliError（終了コード 2）になる
+            broken = json.loads((research / "shelf.json").read_text(encoding="utf-8"))
+            broken["categories"]["creative"]["parent"] = "missing-ancestor"
+            (research / "shelf.json").write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+            rc, _, err = Cli.run("shelf", "tree", str(research))
+            self.assertEqual(rc, 2)
+            self.assertIn("missing-ancestor", err)
+
+            # sources/ が外向き symlink のトピックでは sources_snapshot が拒否し、catalog も安全に扱う
+            outside = Path(tmp) / "outside-src"
+            outside.mkdir()
+            (outside / "secret.md").write_text("secret\n", encoding="utf-8")
+            sym_t = research / "t-sym-src"
+            sym_t.mkdir()
+            try:
+                (sym_t / "sources").symlink_to(outside, target_is_directory=True)
+                self.assertEqual(imogui.sources_snapshot(sym_t / "sources"), "")
+                (sym_t / "insight.html").write_text(
+                    '<!doctype html><html><head><meta name="imogui-sources-snapshot" content="v1:1:0000000000000000"><title>S</title></head><body></body></html>',
+                    encoding="utf-8",
+                )
+                # shelf.json を元に戻して catalog が symlink の sources/ を辿らず安全に完了することを確認
+                broken["categories"]["creative"]["parent"] = None
+                (research / "shelf.json").write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+                rc, out, err = Cli.run("catalog", str(research), "--json")
+                self.assertEqual(rc, 0, out + err)
+                sym_entry = next(i for i in json.loads(out)["insights"] if i["slug"] == "t-sym-src")
+                self.assertTrue(sym_entry["stale"])
+            except OSError:
+                pass
+
     def test_no_personal_names_or_private_paths(self):
         banned = ["ca" + "che08", "かし" + "ぇ", "モ" + "ネ", "." + "claude", "/home/"]
         docs = [ROOT / "skills/imogui/SKILL.md", *sorted((ROOT / "skills/imogui/references").glob("*.md"))]

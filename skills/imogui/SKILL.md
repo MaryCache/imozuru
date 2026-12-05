@@ -3,7 +3,7 @@ name: imogui
 description: |
   imozuru が集めた原文（sources/）や手元の一次資料を消化し、観測・機構・原理の3層統合、最強形の対立説明、前提崩壊条件、独立コンテキスト監査、ローカル原文への機械照合（scripts/imogui.py）を通して一本の論（insight.md / insight.html）へ変換する。
   使用: 「集めた原文から洞察を出して」「点を線にして」「imozuru の結果を統合して」「仮説と反証で論を組んで」「判断材料にまとめて」「/imogui」、"synthesize imozuru sources", "distill research into insights"。
-  除外: Web からの原文収集・検索・新着監視（→ imozuru）／単なる文章の言い回し校正（→ yomiyasu）／一文ずつの執筆支援（→ tsuzuri）。
+  除外: Web からの原文収集・検索・新着監視（→ imozuru）／単なる文章の言い回し校正／一文ずつの執筆支援。
 license: MIT
 ---
 

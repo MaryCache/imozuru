@@ -566,10 +566,12 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(info["insight_stale"])
         page = dash.render(list(self.collect().values()), self.root)
         self.assertIn('id="shelf-toggle" data-shelf-toggle', page)
-        self.assertIn('data-imogui-count="1" aria-pressed="false"', page)
+        self.assertIn('data-imogui-count="1"', page)
+        self.assertNotIn('aria-pressed=', page)
         self.assertIn('data-brand="imozuru"', page)
         self.assertIn('data-brand="imogui"', page)
         self.assertIn('aria-label="imogui（洞察 1 件）へ切り替え"', page)
+        self.assertIn('aria-label="imozuru ホームへ"', page)
         self.assertNotIn('<div class="shelf"', page)
         self.assertIn('data-slug="new-topic" data-insight="1"', page)
         self.assertIn('class="shelf-none" hidden', page)
@@ -707,7 +709,8 @@ class DashboardTests(unittest.TestCase):
         data0 = dash.build_map_data(topics0, {}, [])
         self.assertEqual(data0["totalCats"], 0)
         self.assertEqual(data0["totalTopics"], len(topics0))
-        self.assertEqual([c["id"] for c in data0["root"]["children"]], ["__unassigned__"])
+        self.assertEqual(data0["root"]["id"], ":root")
+        self.assertEqual([c["id"] for c in data0["root"]["children"]], [":unassigned"])
 
         # 2) 多重所属・親子・XSS 危険文字（</script>）を含むカテゴリで安全に構築される
         t2 = self.root / "logo-topic"
@@ -737,12 +740,13 @@ class DashboardTests(unittest.TestCase):
         by_id = {c["id"]: c for c in creative["children"]}
         self.assertIn("logo", by_id["art"]["links"])
         self.assertIn("art", by_id["logo"]["links"])
-        unassigned = next(c for c in data["root"]["children"] if c["id"] == "__unassigned__")
+        unassigned = next(c for c in data["root"]["children"] if c["id"] == ":unassigned")
         # setUp の empty-topic と追加した free-topic の 2 件が未分類に入る
         self.assertEqual(unassigned["count"], 2)
 
         page = dash.render(topics, self.root)
         self.assertIn('id="imogui-map"', page)
+        self.assertIn('<h1 class="sr">imogui 知識の地図</h1>', page)
         self.assertIn('data-map="', page)
         # </script> や生 HTML が data-map 属性から脱出しない
         import html as _html
@@ -751,6 +755,62 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("</script>", attr_val)
         parsed = json.loads(_html.unescape(attr_val))
         self.assertEqual(parsed["totalCats"], 3)
+
+    def test_map_synthetic_ids_same_slug_dedupe_symlinks_and_scroll_guard(self):
+        # 1) shelf.json に "root" や "__unassigned__" という合法 slug があっても合成 ID（:root / :unassigned）と衝突しない
+        (self.root / "new-topic" / "insight.html").write_text(
+            "<!doctype html><html><head><title>単一洞察</title></head><body><p>単一</p></body></html>",
+            encoding="utf-8",
+        )
+        # 同名 slug の横断洞察を同じカテゴリに置いても doc パス単位で両方残る
+        cross_dir = self.root / "insights" / "new-topic"
+        cross_dir.mkdir(parents=True)
+        (cross_dir / "insight.html").write_text(
+            "<!doctype html><html><head><title>横断洞察</title></head><body><p>横断</p></body></html>",
+            encoding="utf-8",
+        )
+        (self.root / "shelf.json").write_text(json.dumps({
+            "schema_version": 1,
+            "categories": {
+                "root": {"name": "ルート棚", "parent": None, "summary": "", "topics": ["new-topic"], "insights": ["new-topic"]},
+                "__unassigned__": {"name": "同名棚", "parent": None, "summary": "", "topics": [], "insights": []},
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+        topics = dash.collect(self.root, [])
+        cats = dash.load_shelf(self.root)
+        cross = dash.collect_insights(self.root, cats)
+        data = dash.build_map_data(topics, cats, cross)
+        child_ids = [c["id"] for c in data["root"]["children"]]
+        self.assertEqual(data["root"]["id"], ":root")
+        self.assertIn("root", child_ids)
+        self.assertIn("__unassigned__", child_ids)
+        self.assertIn(":unassigned", child_ids)
+        root_cat = next(c for c in data["root"]["children"] if c["id"] == "root")
+        ins_docs = [i["doc"] for i in root_cat["insights"]]
+        self.assertIn("insights/new-topic/insight.html", ins_docs)
+        self.assertIn("new-topic/insight.html", ins_docs)
+
+        # 2) count_sources と started_at は sources/ の symlink を辿らない
+        with tempfile.TemporaryDirectory() as out_tmp:
+            outside_dir = Path(out_tmp) / "outside-src"
+            outside_dir.mkdir()
+            (outside_dir / "secret.md").write_text("秘密", encoding="utf-8")
+            sym_topic = self.root / "sym-src-topic"
+            sym_topic.mkdir()
+            symlink_or_skip(self, sym_topic / "sources", outside_dir)
+            self.assertEqual(dash.count_sources(sym_topic / "sources"), 0)
+            self.assertEqual(dash.started_at(sym_topic), 0.0)
+
+        # 3) with_back は --cork: を持たない旧 HTML へ SCROLL_CSS を混ぜず、現行スキン HTML にだけ足す
+        legacy = dash.with_back("report.html", b"<!doctype html><html><body><p>old</p></body></html>", "new-topic").decode()
+        self.assertNotIn("scrollbar-color", legacy)
+        modern = dash.with_back("report.html", b"<!doctype html><html><head><style>:root{--cork:#111}</style></head><body><p>new</p></body></html>", "new-topic").decode()
+        self.assertIn("scrollbar-color", modern)
+
+        # 4) SIDE_JS は不正な % エンコードのハッシュでも落ちない dec() 経由で復号する
+        self.assertIn("function dec(s){try{return decodeURIComponent(s)}catch(x){return ''}}", dash.SIDE_JS)
+        self.assertNotIn("decodeURIComponent(location.hash", dash.SIDE_JS)
+        self.assertNotIn("decodeURIComponent(h.slice", dash.SIDE_JS)
 
 
 class PrintExpansionTests(unittest.TestCase):

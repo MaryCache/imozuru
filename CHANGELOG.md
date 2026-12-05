@@ -15,7 +15,8 @@ imozuruのバージョンごとの変更を記録します。
 - `skills/imozuru/LICENSE` に MIT License を同梱し、`SKILL.md` の frontmatter に `license: MIT` を追加しました。APM や手動で `skills/imozuru/` だけをコピーしたときも、ライセンス文が一緒に配布されるようにします。
 - 相棒スキル `skills/imogui/`（`SKILL.md`・`references/synthesis-method.md`・`references/schema-and-checks.md`・`scripts/imogui.py`・`LICENSE`）を同梱しました。`imozuru` が集めた原文（`sources/`）や手元の一次資料から、一本の論（`insight.md`・`insight.html`）を組みます。
   - 論は、観測・機構・原理の3層への束ね直し、事実を読む前の予測の登録、最強形の対立説明、前提が崩れたときの結論の変化、独立した文脈での監査を通して組みます。
-  - `scripts/imogui.py`（`init`・`check`・`build`）は、`synthesis.json` を10の検査にかけます。事実の引用を `sources/` の原文へ行番号つきで照合し、1つでも落ちると `insight.md` と `insight.html` を書きません。Python 3.10 以上の標準ライブラリだけで動き、`imozuru` のスクリプトを読み込まないため、`--sources` で指した手元の資料だけでも使えます。
+  - `scripts/imogui.py`（`init`・`check`・`build`・`catalog`・`shelf`）は、`synthesis.json` を10の検査にかけます。事実の引用を `sources/` の原文へ行番号つきで照合し、1つでも落ちると `insight.md` と `insight.html` を書きません。Python 3.10 以上の標準ライブラリだけで動き、`imozuru` のスクリプトを読み込まないため、`--sources` で指した手元の資料だけでも使えます。
+  - 複数の調査トピックを横断して共通原理を引き上げる3層構成（トピックの原文・`shelf.json` による親子の棚・`insights/<slug>/` の横断洞察）に対応しました。`catalog` で既存の洞察と原文の更新（stale）を一覧し、`shelf` で物理フォルダを動かさずに親子カテゴリと多重所属を管理できます。
   - プロファイルは `light`・`standard`（既定）・`deep` の3つです。
 - 探索ルートと検索役の掘り方をまとめた `skills/imozuru/references/search-routes.md` を追加しました。`SKILL.md` の「0周目」「2. たどる」「3. 周の終わりの判断」から参照します。
   - 検索語より先に、答えが載っている場所を6つの問い（R1〜R6）で決めます。
@@ -25,7 +26,10 @@ imozuruのバージョンごとの変更を記録します。
 - `fetch.py` と `ingest.py` に `--origin`（一次出典の URL か「不明」）と `--published`（`YYYY`・`YYYY-MM`・`YYYY-MM-DD` か「不明」）を追加しました。指定したときだけ `fetch-log.jsonl` に `origin` と `published` を記録し、値が不正なときは通信の前に終了コード 2 で止まります。`ingest.py --inbox` では、各ファイルの `.meta.json` に同じ2つを書けます。
 - `digest.py add` の検索記録に、任意の `route`（探索ルートの id）と `deadends`（探したが無かった場所）を追加しました。`digest.html` には、検索語の横にルートが、調査記録の末尾に「見つからなかった場所（行き止まり）」の一覧が出ます。どちらも無い記録は、従来と同じ形で保存されます。
 - `report.py` が、抜き書きのページ（`report.html`）の引用の下に、一次出典を「一次出典」として表示するようにしました。`extracts.json` の引用に任意の `origin` を書くこともできます。
-- `dashboard.py` が、各調査の `insight.html`（洞察レポート）と `insight.md` を文書として一覧に出し、束の書き出し（`--bundle`）と配信（`--serve`）にも含めるようにしました。
+- `dashboard.py` に `imogui` 側の閲覧導線と知識の地図を追加しました。
+  - 各調査の `insight.html`・`insight.md` と、横断洞察 `insights/<slug>/insight.{html,md}` を一覧・詳細・束の書き出し（`--bundle`）・配信（`--serve`）に含め、生成後に原文が更新された洞察には更新バッジ（`原文 +N` 等）を表示します。
+  - サイドバー上部の円形切替ボタンで `imozuru`（調査一覧・集計ホーム）と `imogui`（洞察一覧・虫食いロゴ・知識の地図）を切り替えられるようにしました。知識の地図では `shelf.json` の階層と未分類の束をズーム包含円図譜で俯瞰し、共通原理やトピックへ直接移動できます。
+  - ダッシュボードおよび生成文書（`skin.py`・`imogui.py`）に、コルク板と象牙台紙に馴染むカスタムスクロールバーを追加しました。
 - `imogui` と、3.0 のサーチ強化の試験（`tests/test_imogui.py`・`tests/test_v3_search.py`）を追加しました。
 
 ### 変更

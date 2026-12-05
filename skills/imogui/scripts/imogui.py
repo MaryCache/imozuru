@@ -188,7 +188,7 @@ def sources_snapshot(sources_real: Path | None) -> str:
     Why: 後日の再調査で原文が増減・差し替えられたトピックを dashboard.py から検知するため。
     dashboard.py はこのスクリプトを import できないため、同じ仕様で独立に計算する。
     symlink は境界の外へ抜ける経路になるため辿らず、隠しファイルも省く。"""
-    if sources_real is None or not sources_real.is_dir():
+    if sources_real is None or os.path.islink(sources_real) or not sources_real.is_dir():
         return ""
     base = real(sources_real)
     overall = hashlib.sha256()
@@ -1743,10 +1743,11 @@ def _validate_shelf(data: dict) -> dict:
             "topics": list(dict.fromkeys(topics)),
             "insights": list(dict.fromkeys(insights)),
         }
-    # 存在しない親と循環参照を拒否する（親→子の木構造を保証）
+    # 先に全カテゴリの親の存在を確認してから循環参照を辿る（未検査の祖父母による KeyError を防ぐ）
     for cid, entry in cleaned.items():
         if entry["parent"] is not None and entry["parent"] not in cleaned:
             raise CliError(f"{SHELF_FILENAME}: categories[{cid}].parent {entry['parent']!r} が存在しない")
+    for cid, entry in cleaned.items():
         seen = {cid}
         cur = entry["parent"]
         while cur is not None:
@@ -1845,12 +1846,14 @@ def _catalog_entry(research_real: Path, d: Path, slug: str, location: str, *, cr
             if valid_slug(sdata.get("category")):
                 meta["category"] = sdata["category"]
             if cross and isinstance(sdata.get("topics"), list):
-                meta["topics"] = [t for t in sdata["topics"] if valid_slug(t) and t not in RESERVED_SLUGS]
+                meta["topics"] = list(dict.fromkeys(
+                    t for t in sdata["topics"] if valid_slug(t) and t not in RESERVED_SLUGS
+                ))[:50]
         except CliError:
             pass
     snap, html_topics = _insight_meta_from_html(d / "insight.html")
     if cross and not meta["topics"] and html_topics:
-        meta["topics"] = html_topics
+        meta["topics"] = list(dict.fromkeys(html_topics))[:50]
     if snap:
         if snap.startswith("v2:") and meta["topics"]:
             smap, probs = resolve_topic_sources(research_real, meta["topics"])
@@ -1858,7 +1861,8 @@ def _catalog_entry(research_real: Path, d: Path, slug: str, location: str, *, cr
             if probs or sources_snapshot_multi(smap) != snap:
                 meta["stale"] = True
         elif snap.startswith("v1:") and not cross:
-            if sources_snapshot(d / "sources") != snap:
+            src_dir = d / "sources"
+            if os.path.islink(src_dir) or sources_snapshot(src_dir) != snap:
                 meta["stale"] = True
     return meta
 
