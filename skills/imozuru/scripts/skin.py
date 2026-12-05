@@ -139,8 +139,28 @@ details[open]:not(.closing)>summary::before{transform:rotate(90deg)}
 .md th,.md td{border-bottom:1px solid var(--line);padding:.3rem .5rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .md th{font-weight:600;color:var(--sub);white-space:nowrap}
 """
+# 書類のページのスクロールバーもコルク板と象牙台紙へ馴染ませる（dashboard.py の with_back からも既出の HTML へ差し込む）。
+# Chromium 121+ は scrollbar-width / scrollbar-color があると ::-webkit-scrollbar を無視するため、標準指定は Firefox 側へ分ける
+SCROLL_CSS = (
+    "html::-webkit-scrollbar{width:10px;height:10px}"
+    "html::-webkit-scrollbar-track{background:var(--cork)}"
+    "html::-webkit-scrollbar-corner{background:var(--cork)}"
+    "html::-webkit-scrollbar-button{display:none;width:0;height:0}"
+    "html::-webkit-scrollbar-thumb{background:color-mix(in oklch,var(--on-cork) 42%,transparent);border-radius:999px;border:2px solid transparent;background-clip:padding-box}"
+    "html::-webkit-scrollbar-thumb:hover{background-color:color-mix(in oklch,var(--brass) 70%,var(--on-cork))}"
+    "html::-webkit-scrollbar-thumb:active{background-color:var(--brass)}"
+    ".sheet pre::-webkit-scrollbar,.sheet .tablewrap::-webkit-scrollbar{width:8px;height:8px}"
+    ".sheet pre::-webkit-scrollbar-track,.sheet .tablewrap::-webkit-scrollbar-track{background:transparent}"
+    ".sheet pre::-webkit-scrollbar-corner,.sheet .tablewrap::-webkit-scrollbar-corner{background:transparent}"
+    ".sheet pre::-webkit-scrollbar-button,.sheet .tablewrap::-webkit-scrollbar-button{display:none;width:0;height:0}"
+    ".sheet pre::-webkit-scrollbar-thumb,.sheet .tablewrap::-webkit-scrollbar-thumb{background:color-mix(in oklch,var(--sub) 32%,transparent);border-radius:999px;border:2px solid transparent;background-clip:padding-box}"
+    ".sheet pre::-webkit-scrollbar-thumb:hover,.sheet .tablewrap::-webkit-scrollbar-thumb:hover{background-color:color-mix(in oklch,var(--sub) 58%,transparent)}"
+    "@supports not selector(::-webkit-scrollbar){"
+    "html{scrollbar-width:thin;scrollbar-color:color-mix(in oklch,var(--on-cork) 48%,transparent) var(--cork)}"
+    ".sheet pre,.sheet .tablewrap{scrollbar-width:thin;scrollbar-color:color-mix(in oklch,var(--sub) 38%,transparent) transparent}}"
+)
 CSS = (CSS.replace("@@VARS@@", SKIN_VARS).replace("@@HEAD@@", HEAD_FONT)
-       .replace("@@CORK@@", texture("cork")).replace("@@PAPER@@", texture("paper")))
+       .replace("@@CORK@@", texture("cork")).replace("@@PAPER@@", texture("paper"))) + "\n" + SCROLL_CSS
 
 # 印刷と PDF の見た目（2026-10-25 ユーザーの指摘「pdf出力できるといいかも？」）。コルク板と紙の質感・ピン・影は外して白い紙に刷り、
 # 戻るボタンと編の切り替えの札は消す。選んでいる編だけを刷り、その編の名前は読み上げ用の見出しを見せて示す。

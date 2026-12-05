@@ -640,8 +640,8 @@ def with_back(name: str, data: bytes, slug: str, hud: bool = True, print_now: bo
         body = f'<article class="sheet md">{skin.md_html(text)}</article>{hud}'
         return skin.page(f"{slug} {name}", body, extra_head=f"<style>{skin.CSS}</style>",
                          scripts=(PRINT_NOW_JS,) if print_now else ()).encode()
-    # 前に書き出した文書は印刷の見た目（skin.PRINT_CSS）を持たないので、配るときに足す。文書の CSP は style を許している
-    hud += f"<style>{skin.PRINT_CSS}</style>"
+    # 前に書き出した文書は印刷の見た目（skin.PRINT_CSS）とカスタムスクロールバー（skin.SCROLL_CSS）を持たないので、配るときに足す。文書の CSP は style を許している
+    hud += f"<style>{skin.PRINT_CSS}{skin.SCROLL_CSS}</style>"
     if print_now:
         text = allow_script(text, PRINT_NOW_JS)
         hud += f"<script>{PRINT_NOW_JS}</script>"
@@ -1107,14 +1107,31 @@ font-size:13px;font-weight:500;letter-spacing:.24em;color:var(--sub)}}
 .tally b{{font-family:"EB Garamond",serif;font-weight:500;font-size:clamp(44px,5vw,64px);line-height:1;color:var(--ink);
 font-variant-numeric:lining-nums tabular-nums;margin-right:6px}}
 @media (max-width:760px){{.home .tally{{padding:14px 16px 14px}}.tally dl>div+div{{padding-left:12px}}.tally b{{font-size:clamp(28px,7.5vw,44px)}}.tally .plate-name{{margin-bottom:12px}}}}
-/* 一覧のスクロールバーは細くし、地の色に沈める。触れているときだけ少し明るくする（2026-10-22 ユーザーの指摘「ブラウザ標準のものを使っていてダサい」）。
-   一覧の端まで来たあとのスクロールは本文へ渡さない（同「本文側がスクロールされるバグ」） */
-aside{{overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:{palette.mix("sub", 30)} transparent}}
-aside:hover{{scrollbar-color:{palette.mix("sub", 60)} transparent}}
-aside::-webkit-scrollbar{{width:8px}}
-aside::-webkit-scrollbar-track{{background:transparent}}
-aside::-webkit-scrollbar-thumb{{background:{palette.mix("sub", 30)};border-radius:4px;border:2px solid transparent;background-clip:padding-box}}
+/* 本体（html・main）・一覧（aside）・象牙台紙内の表や小窓のスクロールバーをコルク板と台紙に馴染ませる。
+   Chromium 121+ は標準の scrollbar-width/color があると ::-webkit-scrollbar を無視するため、標準指定は Firefox 側（@supports not）へ分ける。
+   一覧の端まで来たあとのスクロールは本文へ渡さない（overscroll-behavior:contain） */
+aside{{overscroll-behavior:contain}}
+html::-webkit-scrollbar,main::-webkit-scrollbar{{width:10px;height:10px}}
+html::-webkit-scrollbar-track{{background:var(--cork)}}
+html::-webkit-scrollbar-corner{{background:var(--cork)}}
+main::-webkit-scrollbar-track,main::-webkit-scrollbar-corner,aside::-webkit-scrollbar-track,aside::-webkit-scrollbar-corner{{background:transparent}}
+html::-webkit-scrollbar-button,main::-webkit-scrollbar-button,aside::-webkit-scrollbar-button,.tablewrap::-webkit-scrollbar-button,dialog.dlg::-webkit-scrollbar-button{{display:none;width:0;height:0}}
+html::-webkit-scrollbar-thumb,main::-webkit-scrollbar-thumb{{background:{palette.mix("sub", 38)};border-radius:999px;border:2px solid transparent;background-clip:padding-box}}
+html::-webkit-scrollbar-thumb:hover,main::-webkit-scrollbar-thumb:hover{{background-color:color-mix(in oklch,var(--brass) 65%,var(--sub))}}
+html::-webkit-scrollbar-thumb:active,main::-webkit-scrollbar-thumb:active{{background-color:color-mix(in oklch,var(--brass) 85%,var(--ivory))}}
+aside::-webkit-scrollbar,.tablewrap::-webkit-scrollbar,dialog.dlg::-webkit-scrollbar{{width:8px;height:8px}}
+aside::-webkit-scrollbar-thumb{{background:{palette.mix("sub", 30)};border-radius:999px;border:2px solid transparent;background-clip:padding-box}}
 aside:hover::-webkit-scrollbar-thumb{{background-color:{palette.mix("sub", 60)}}}
+.tablewrap::-webkit-scrollbar-track,.tablewrap::-webkit-scrollbar-corner,dialog.dlg::-webkit-scrollbar-track,dialog.dlg::-webkit-scrollbar-corner{{background:transparent}}
+.tablewrap::-webkit-scrollbar-thumb,dialog.dlg::-webkit-scrollbar-thumb{{background:{palette.mix("ivory-sub", 32)};border-radius:999px;border:2px solid transparent;background-clip:padding-box}}
+.tablewrap::-webkit-scrollbar-thumb:hover,dialog.dlg::-webkit-scrollbar-thumb:hover{{background-color:{palette.mix("ivory-sub", 58)}}}
+@supports not selector(::-webkit-scrollbar){{
+ html{{scrollbar-width:thin;scrollbar-color:{palette.mix("sub", 45)} var(--cork)}}
+ main{{scrollbar-width:thin;scrollbar-color:{palette.mix("sub", 45)} transparent}}
+ aside{{scrollbar-width:thin;scrollbar-color:{palette.mix("sub", 30)} transparent}}
+ aside:hover{{scrollbar-color:{palette.mix("sub", 60)} transparent}}
+ .tablewrap,dialog.dlg{{scrollbar-width:thin;scrollbar-color:{palette.mix("ivory-sub", 38)} transparent}}
+}}
 /* 右上のボタンの列（アプリとして入れる・感想と要望を送る・ヘルプ）。列ごと画面の右上に固定し、スクロールしても見えるようにする
    （2026-10-22 ユーザーの指摘「スクロールで隠れる位置にあるのよくない」）。入れる・送るはヘルプの隣に並べる（2026-10-25 ユーザーの指摘） */
 .tools{{position:fixed;z-index:6;top:max(14px,env(safe-area-inset-top,0px));right:max(16px,env(safe-area-inset-right,0px));

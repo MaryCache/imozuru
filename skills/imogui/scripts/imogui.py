@@ -1458,6 +1458,17 @@ pre span{display:block}pre span.hit{background:var(--hit)}
 pre b{display:inline-block;min-width:3em;color:var(--sub);font-weight:400;font-variant-numeric:tabular-nums}
 .quiet{color:var(--sub);font-size:.82rem}
 footer{color:var(--on-cork);font-size:.8rem}
+html::-webkit-scrollbar{width:10px;height:10px}
+html::-webkit-scrollbar-track,html::-webkit-scrollbar-corner{background:var(--cork)}
+html::-webkit-scrollbar-button,.sheet pre::-webkit-scrollbar-button,.sheet .tablewrap::-webkit-scrollbar-button{display:none;width:0;height:0}
+html::-webkit-scrollbar-thumb{background:color-mix(in oklch,var(--on-cork) 42%,transparent);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+html::-webkit-scrollbar-thumb:hover{background-color:color-mix(in oklch,var(--brass) 70%,var(--on-cork))}
+html::-webkit-scrollbar-thumb:active{background-color:var(--brass)}
+.sheet pre::-webkit-scrollbar,.sheet .tablewrap::-webkit-scrollbar{width:8px;height:8px}
+.sheet pre::-webkit-scrollbar-track,.sheet .tablewrap::-webkit-scrollbar-track,.sheet pre::-webkit-scrollbar-corner,.sheet .tablewrap::-webkit-scrollbar-corner{background:transparent}
+.sheet pre::-webkit-scrollbar-thumb,.sheet .tablewrap::-webkit-scrollbar-thumb{background:color-mix(in oklch,var(--sub) 32%,transparent);border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+.sheet pre::-webkit-scrollbar-thumb:hover,.sheet .tablewrap::-webkit-scrollbar-thumb:hover{background-color:color-mix(in oklch,var(--sub) 58%,transparent)}
+@supports not selector(::-webkit-scrollbar){html{scrollbar-width:thin;scrollbar-color:color-mix(in oklch,var(--on-cork) 48%,transparent) var(--cork)}.sheet pre,.sheet .tablewrap{scrollbar-width:thin;scrollbar-color:color-mix(in oklch,var(--sub) 38%,transparent) transparent}}
 @media (max-width:600px){.sheet{padding:2.1rem 1.1rem 1.2rem}main{padding-top:1.6rem}}
 @media print{
 @page{margin:14mm 12mm}
