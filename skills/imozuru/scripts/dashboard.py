@@ -874,8 +874,30 @@ LOGO = Path(__file__).resolve().parent.parent / "assets" / "logo.svg"
 SHOWN_HOSTS = 12
 
 LOGO_LIGHT = LOGO.with_name("logo-light.svg")
+LOGO_IMOGUI = LOGO.with_name("logo-imogui.svg")
+LOGO_IMOGUI_LIGHT = LOGO.with_name("logo-imogui-light.svg")
+SYMBOL_LIGHT = LOGO.with_name("symbol-light.svg")
+SYMBOL_IMOGUI_LIGHT = LOGO.with_name("symbol-imogui-light.svg")
 # ホーム画面に追加したときのアイコン（ロゴの紋を胡桃材の地に置いた 180px 角）。tools/make_textures.py が作る
 ICON = LOGO.with_name("apple-touch-icon.png")
+
+
+def inline_svg(primary: Path, fallback_path: Path | None, fallback_html: str,
+               label: str | None = None, decorative: bool = False) -> str:
+    """同梱 SVG をページ内埋め込み用に読み込む。複数ロゴを並べる際の重複 id を外す。"""
+    src = primary if primary.is_file() else (fallback_path if fallback_path and fallback_path.is_file() else None)
+    if src is None:
+        return fallback_html
+    try:
+        text = src.read_text(encoding="utf-8").strip()
+    except OSError:
+        return fallback_html
+    text = re.sub(r'\sid="[^"]+"', "", text)
+    if decorative:
+        return text.replace("<svg ", '<svg aria-hidden="true" focusable="false" ', 1)
+    if label:
+        return text.replace("<svg ", f'<svg role="img" aria-label="{esc(label)}" ', 1)
+    return text
 
 # 色はすべて palette.py に置く。ここでは役割の名前（CSS の変数）だけを使う
 # IMOZURU_DASH_THEME は見た目を見比べるための開発用の切り替え。知らない値なら既定の 1 に戻す（起動の時点で落とさない）
@@ -1364,23 +1386,41 @@ footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid va
 /* --- 標本箱（2026-10-21 協議: カードの一式をやめ、大胆さは詳細の紙面1か所に集める） --- */
 /* ロゴは一覧の頭に固定し、項目はその下へ流れて消える（2026-10-21 ユーザーの指摘「ロゴの下をぼけながらフェードアウト」）。
    ロゴの面は一覧の上に重ね、背景のぼかしと地の色を下へ向けて薄くする。一覧はロゴの高さぶん下から始める */
-.brand{position:absolute;top:0;left:0;right:0;height:var(--brand-h);z-index:2;pointer-events:none;display:flex;flex-direction:column;align-items:flex-start;padding:18px 18px 0}
-/* ロゴの帯の下端のぼかしと薄れは外した。一覧がスクロールしていた頃、ロゴの下へ流れ込む項目を薄く見せるためのものだった。
-   ページ送りになって項目はロゴの下へ入らなくなり、薄れだけが一覧の先頭に影のようにかかった（2026-10-22 ユーザーの指摘「不要な影が一覧の先頭にかかってる」） */
-/* 棚の切り替え（imozuru 調査一覧 ⇄ imogui 洞察レポート一覧）。検索欄と同じ半透明の面でロゴ直下へ収める */
-.shelf{display:grid;grid-template-columns:1fr 1fr;gap:4px;align-self:stretch;margin-top:10px;padding:3px;border:1px solid var(--line);border-radius:9px;
-background:color-mix(in oklch,var(--glass) 5%,transparent);pointer-events:auto}
-.shelf button{display:flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:4px 8px;border:0;border-radius:6px;background:none;
-color:var(--sub);font:inherit;font-size:.82rem;cursor:pointer;transition:background .15s,color .15s}
-.shelf button b{font-family:var(--latin);font-weight:500;font-size:.82rem;opacity:.85;font-variant-numeric:lining-nums tabular-nums}
-.shelf button[aria-pressed="true"]{background:color-mix(in oklch,var(--glass) 13%,transparent);color:var(--ink);box-shadow:inset 0 -2px 0 var(--src)}
-.shelf button[data-shelf="imogui"][aria-pressed="true"]{box-shadow:inset 0 -2px 0 var(--bar)}
-.shelf button:hover,.shelf button:focus-visible{color:var(--ink)}
-.shelf button:focus-visible{outline:2px solid var(--src);outline-offset:1px}
-@media (max-width:760px){.shelf button{min-height:38px}}
-@media (prefers-reduced-motion:reduce){.shelf button{transition:none}}
+.brand{position:absolute;top:0;left:0;right:0;height:var(--brand-h);z-index:2;pointer-events:none;display:flex;flex-direction:column;align-items:flex-start;padding:16px 16px 0}
+/* 棚の切り替え（タブ帯を廃止し、左の現在ロゴ＋右端の相手ブランド円形印章ボタンの 1 行へ収める） */
+.brand-row{display:flex;align-items:center;justify-content:space-between;gap:10px;align-self:stretch;pointer-events:auto}
+.brand .home-link{position:relative;flex:1 1 auto;min-width:0;height:54px;display:block;border-radius:6px;pointer-events:auto}
+.brand .home-link:focus-visible{outline:2px solid var(--ivory);outline-offset:3px}
+.brand .home-link .lg{position:absolute;left:0;top:0;height:54px;display:flex;align-items:center;
+ transition:opacity .22s cubic-bezier(.2,.8,.2,1),transform .22s cubic-bezier(.2,.8,.2,1)}
+.brand .home-link .lg svg{height:52px;width:auto;max-width:100%;display:block}
+.brand .home-link .lg[data-brand="imogui"]{opacity:0;transform:translateY(3px);pointer-events:none}
+body.shelf-imogui .brand .home-link .lg[data-brand="imozuru"]{opacity:0;transform:translateY(3px);pointer-events:none}
+body.shelf-imogui .brand .home-link .lg[data-brand="imogui"]{opacity:1;transform:none;pointer-events:auto}
+.shelf-toggle{position:relative;flex:none;width:44px;height:44px;padding:0;border-radius:50%;
+ border:1px solid color-mix(in oklch,var(--line) 95%,transparent);background:color-mix(in oklch,var(--glass) 5%,transparent);
+ color:var(--ink);cursor:pointer;display:grid;place-items:center;transition:border-color .18s,background .18s,transform .15s}
+.shelf-toggle:hover{background:color-mix(in oklch,var(--glass) 12%,transparent);border-color:var(--bar)}
+body.shelf-imogui .shelf-toggle:hover{border-color:var(--src)}
+.shelf-toggle:active{transform:scale(.94)}
+.shelf-toggle:focus-visible{outline:2px solid var(--ivory);outline-offset:2px}
+.shelf-toggle .ico{position:absolute;inset:0;display:grid;place-items:center;transition:opacity .2s,transform .2s}
+.shelf-toggle .ico svg{width:30px;height:30px;display:block;opacity:.88;transition:opacity .15s}
+.shelf-toggle:hover .ico svg{opacity:1}
+.shelf-toggle .ico[data-to="imozuru"]{opacity:0;transform:scale(.86);pointer-events:none}
+body.shelf-imogui .shelf-toggle .ico[data-to="imogui"]{opacity:0;transform:scale(.86);pointer-events:none}
+body.shelf-imogui .shelf-toggle .ico[data-to="imozuru"]{opacity:1;transform:none}
+.shelf-toggle .pip{position:absolute;right:-3px;bottom:-3px;width:18px;height:18px;border-radius:50%;background:var(--side-bg);
+ border:1.5px solid var(--bar);color:var(--ivory);font-size:10.5px;font-weight:700;line-height:1;display:grid;place-items:center;pointer-events:none;transition:border-color .18s}
+body.shelf-imogui .shelf-toggle .pip{border-color:var(--src)}
+@media (hover:hover) and (min-width:761px){.shelf-toggle::after{content:attr(data-tip);position:absolute;top:50%;left:calc(100% + 14px);z-index:6;white-space:nowrap;
+ padding:4px 10px;border-radius:6px;background:var(--side-bg);color:var(--ivory);border:1px solid var(--line);
+ font:500 12.5px/1.5 var(--head),serif;letter-spacing:.06em;box-shadow:0 4px 12px -4px color-mix(in oklch,var(--umbra) 70%,transparent);
+ opacity:0;transform:translate(-3px,-50%);transition:opacity .15s,transform .15s;pointer-events:none}
+ .shelf-toggle:hover::after,.shelf-toggle:focus-visible::after{opacity:1;transform:translate(0,-50%)}}
+@media (prefers-reduced-motion:reduce){.brand .home-link .lg,.shelf-toggle,.shelf-toggle .ico,.shelf-toggle .pip,.shelf-toggle::after{transition:none}}
 /* 一覧の検索。打つたびに一覧を絞る。iPhone は 16px 未満の入力欄に触れると画面を拡大するので、スマホでは 16px にする */
-.find{position:relative;display:flex;align-items:center;align-self:stretch;margin-top:8px;pointer-events:auto}
+.find{position:relative;display:flex;align-items:center;align-self:stretch;margin-top:10px;pointer-events:auto}
 .find .lens{position:absolute;left:11px;color:var(--sub);pointer-events:none}
 .find input{width:100%;height:38px;margin:0;padding:0 34px;border:1px solid var(--line);border-radius:8px;
 background:color-mix(in oklch,var(--glass) 6%,transparent);color:var(--ink);font:inherit;font-size:14.5px;-webkit-appearance:none;appearance:none}
@@ -1433,11 +1473,7 @@ body.pg-one .pager{display:none}
  .pager.sp .rule{width:16px;height:1px;background:var(--sub)}
 }
 @media (prefers-reduced-motion:reduce){.pager.sp{transition:none}}
-.brand .home-link>svg{height:58px;width:auto;max-width:100%;pointer-events:auto}
-/* ロゴを押すとホームへ戻る（2026-10-22 ユーザーの指摘）。面は下の一覧を通すので、リンクだけ押せるようにする */
-.brand .home-link{pointer-events:auto;display:inline-flex;border-radius:6px}
-.brand .home-link:focus-visible{outline:2px solid var(--src);outline-offset:4px}
-.brand .ttl{font-family:var(--head);font-size:1.5rem;letter-spacing:.06em;display:block}
+.brand .ttl{font-family:var(--head);font-size:1.45rem;letter-spacing:.06em;display:block}
 aside{padding-top:calc(var(--brand-h) - 22px)}
 body.collapsed .brand{visibility:hidden}
 @media (max-width:760px){body.collapsed .brand{visibility:inherit}}
@@ -1468,7 +1504,7 @@ body.collapsed .brand{visibility:hidden}
 }
 /* 一覧は頭の帯より一段暗い地に置く。本体と一覧の境が見分けやすくなる（2026-10-21 ユーザーの指摘「もっと暗い色に」） */
 .side{background:var(--side-bg)}
-:root{--brand-h:214px;}
+:root{--brand-h:158px;}
 /* 折りたたみの中身は、高さと透明度を動かして開閉する（スクリプトが付ける） */
 details.more>.more-body{overflow:hidden}
 /* 折りたたみの三角は自前で描き、開閉に合わせて回す。閉じる動きの間（.closing）は、もう閉じた向きへ戻す */
@@ -1853,7 +1889,7 @@ function marks(){document.querySelectorAll('.tablewrap,pre').forEach(function(w)
 marks();addEventListener('resize',marks);addEventListener('hashchange',marks);document.addEventListener('toggle',marks,true);
 function pdown(e){if(!m.matches||e.button>0)return;
 // リンクの上から始めた操作も受ける（開いた一覧の項目の上から閉じられるように）。ドラッグの直後のクリックは下で止める
-if(e.target.closest&&e.target.closest('header .menu,summary,input,.pager,.find,.shelf,dialog,.inst-bar,.tools'))return;
+if(e.target.closest&&e.target.closest('header .menu,summary,input,.pager,.find,.shelf-toggle,dialog,.inst-bar,.tools'))return;
 // 横にスクロールできる表の上で始めた操作は、表のスクロールに譲る
 if(wide(e.target))return;
 var open=b.classList.contains('open');if(!open&&(e.clientX<EDGE||e.clientX>innerWidth-EDGE))return;
@@ -1925,7 +1961,7 @@ an.onfinish=function(){if(dt.classList.contains('closing')){dt.open=false;dt.cla
 // 1ページの件数は決めず、一覧の高さに収まるまで項目の実際の高さを積んで区切る
 var as=s.querySelector('aside'),ol=as.querySelector('ol'),fi=document.getElementById('find'),fl=fi.parentNode,
 none=as.querySelector('.find-none'),shNone=as.querySelector('.shelf-none'),live=document.getElementById('find-n'),
-pgs=[].slice.call(document.querySelectorAll('.pager')),shBtns=[].slice.call(document.querySelectorAll('.shelf button[data-shelf]')),
+pgs=[].slice.call(document.querySelectorAll('.pager')),shTog=document.getElementById('shelf-toggle'),
 KS='imozuru-shelf',shelf='imozuru';
 try{if(localStorage.getItem(KS)==='imogui')shelf='imogui'}catch(x){}
 // 文字の畳み方。大文字小文字・カタカナとひらがな・全角と半角の英数・欧文のアクセント（é→e・ü→u・ñ→n）を同じにする。元の文を1コード単位ずつ見て1文字を必ず1文字に直す（İ のように小文字化で2文字になるものも1文字にする）ため、当たった位置がそのまま元の文の位置になる
@@ -2026,19 +2062,21 @@ fi.addEventListener('keydown',function(e){if(e.isComposing||e.keyCode===229)retu
 if(e.key==='Enter'&&shown.length){e.preventDefault();fi.blur();shown[0].a.click()}
 else if(e.key==='Escape'&&fi.value){fi.value='';refilter()}});
 function syncShelfUI(){var imogui=shelf==='imogui';b.classList.toggle('shelf-imogui',imogui);
-shBtns.forEach(function(bt){bt.setAttribute('aria-pressed',String(bt.getAttribute('data-shelf')===shelf))});
-fi.placeholder=imogui?'洞察レポートを検索':'トピック・用語・人・媒体'}
+var nImz=shTog?shTog.getAttribute('data-imozuru-count')||'':'',nImg=shTog?shTog.getAttribute('data-imogui-count')||'':'';
+if(shTog){shTog.setAttribute('aria-pressed',String(imogui));
+shTog.setAttribute('aria-label',imogui?'imozuru（調査 '+nImz+' 件）へ切り替え':'imogui（洞察 '+nImg+' 件）へ切り替え');
+shTog.setAttribute('data-tip',imogui?'imozuru · '+nImz+'件':'imogui · 洞察'+nImg+'件')}
+fi.placeholder=imogui?(nImg?'洞察 '+nImg+' 件から検索':'洞察レポートを検索'):(nImz?nImz+' 件から検索':'トピック・用語・人・媒体')}
 function setShelf(next,announce){shelf=next==='imogui'?'imogui':'imozuru';try{localStorage.setItem(KS,shelf)}catch(x){}
 syncShelfUI();refilter();if(shelf==='imogui'&&location.hash.indexOf('#t-')===0)swap('');
 if(announce)live.textContent=shelf+' を表示（'+shown.length+'件）'}
-shBtns.forEach(function(bt){bt.addEventListener('click',function(){var to=bt.getAttribute('data-shelf');if(to!==shelf)setShelf(to,true)})});
+if(shTog)shTog.addEventListener('click',function(){setShelf(shelf==='imogui'?'imozuru':'imogui',true)});
 // 知識の地図の詳細札から、該当カテゴリのトピック絞り込み・洞察/トピック遷移を受ける
 addEventListener('imogui:filter-category',function(e){var q=e.detail&&typeof e.detail.query==='string'?e.detail.query:'';
 if(!q)return;setShelf('imozuru',false);fi.value=q;refilter();if(m.matches)setOpen(true)});
 addEventListener('imogui:open-hash',function(e){var h=e.detail&&typeof e.detail.hash==='string'?e.detail.hash:'';
 if(!h)return;var closing=m.matches&&b.classList.contains('open');swap(h,closing?function(){pushed=false;setOpen(false)}:null)});
-if(shNone)shNone.querySelector('button').addEventListener('click',function(){setShelf('imozuru',true);
-var z=document.querySelector('.shelf button[data-shelf="imozuru"]');if(z)z.focus()});
+if(shNone)shNone.querySelector('button').addEventListener('click',function(){setShelf('imozuru',true);if(shTog)shTog.focus()});
 function clearFind(){fi.value='';refilter();fi.focus()}
 fl.querySelector('.clear').addEventListener('click',clearFind);none.querySelector('button').addEventListener('click',clearFind);
 pgs.forEach(function(p){var n=p.querySelector('.pg-n');
@@ -3269,11 +3307,11 @@ def feedback_html(form: dict) -> str:
 def render(topics: list[dict], root: Path, served: bool = False) -> str:
     """served は窓口（--serve）から返すとき。アプリとして入れる指定（manifest）を付ける。ファイルに書き出すページは入れられないので付けない"""
     form = feedback_form()
-    try:
-        logo = (LOGO_LIGHT if LOGO_LIGHT.is_file() else LOGO).read_text(encoding="utf-8")
-        logo = logo.replace("<svg ", '<svg role="img" aria-label="imozuru" ', 1)
-    except OSError:
-        logo = '<span class="ttl">imozuru</span>'  # 公開版の外で動かしたときなど、ロゴが無ければ文字で出す
+    # 公開版の外で動かしたときなど、SVG が無ければ文字へフォールバックする
+    logo_imz = inline_svg(LOGO_LIGHT, LOGO, '<span class="ttl">imozuru</span>', label="imozuru")
+    logo_img = inline_svg(LOGO_IMOGUI_LIGHT, LOGO_IMOGUI, '<span class="ttl">imogui</span>', label="imogui")
+    sym_imz = inline_svg(SYMBOL_LIGHT, None, '<span aria-hidden="true">Z</span>', decorative=True)
+    sym_img = inline_svg(SYMBOL_IMOGUI_LIGHT, None, '<span aria-hidden="true">G</span>', decorative=True)
     cats = load_shelf(root)
     cross_insights = collect_insights(root, cats)
     topic_cats: dict[str, list[str]] = {}
@@ -3293,9 +3331,22 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
     # 検索の索引は項目ごとの属性に持たせる。data-s は題名の側（問い・slug・日付・理由・媒体のホスト・カテゴリ）、
     # data-w は map.md の用語・人・媒体の箇条（当たったときに項目の下へ何で当たったかを出す）。map.md の文は他人が書いたものなので必ず esc を通す
     insight_count = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights)
-    shelf_html = ('<div class="shelf" role="group" aria-label="表示する棚の切り替え">'
-                  f'<button type="button" data-shelf="imozuru" aria-pressed="true"><span lang="en">imozuru</span><b>{len(topics)}</b></button>'
-                  f'<button type="button" data-shelf="imogui" aria-pressed="false"><span lang="en">imogui</span><b>{insight_count}</b></button></div>')
+    brand_row = (
+        '<div class="brand-row">'
+        f'<a class="home-link" href="#" aria-label="ホームへ"><span class="lg" data-brand="imozuru">{logo_imz}</span>'
+        f'<span class="lg" data-brand="imogui">{logo_img}</span></a>'
+        f'<button type="button" class="shelf-toggle" id="shelf-toggle" data-shelf-toggle '
+        f'data-imozuru-count="{len(topics)}" data-imogui-count="{insight_count}" aria-pressed="false" '
+        f'aria-label="imogui（洞察 {insight_count} 件）へ切り替え" data-tip="imogui · 洞察{insight_count}件">'
+        f'<span class="ico" data-to="imogui">{sym_img}</span>'
+        f'<span class="ico" data-to="imozuru">{sym_imz}</span>'
+        '<span class="pip" aria-hidden="true">⇄</span></button></div>'
+    )
+    find_html = FIND_HTML.replace(
+        'placeholder="トピック・用語・人・媒体"',
+        f'placeholder="{len(topics)} 件から検索"',
+        1,
+    )
     cross_items = "".join(
         f'<li data-kind="cross" data-slug="{esc(ins["doc_prefix"])}" data-insight="1" '
         f'data-doc-target="{esc(ins["doc_prefix"])}/insight.html"'
@@ -3338,7 +3389,7 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
             f'<button class="imz-hud docprint" type="button" aria-label="この文書を PDF で保存（印刷）">{PRINT_ICON}</button>', PTR_ICON,
             '<div class="layout">',
             # ロゴの帯と一覧は .side-in で包む。スマホで開閉するとき、中身を1つの塊として奥へ下げ・手前へ出す
-            f'<div class="side" id="side"><div class="side-in"><div class="brand"><a class="home-link" href="#" aria-label="ホームへ">{logo}</a>{shelf_html}{FIND_HTML}</div>'
+            f'<div class="side" id="side"><div class="side-in"><div class="brand">{brand_row}{find_html}</div>'
             f'<aside><ol>{items}</ol>{FIND_NONE}{SHELF_NONE}<p class="sr" id="find-n" aria-live="polite"></p></aside></div>'
             f'{pager_html("pc")}<button class="grip" type="button" aria-label="サイドバーを開く・閉じる（ドラッグでも動く）"></button></div>',
             '<button class="shade" type="button" aria-label="サイドバーを閉じる" tabindex="-1"></button><div class="frame" aria-hidden="true"></div>',
