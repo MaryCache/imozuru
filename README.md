@@ -255,6 +255,11 @@ python3 skills/imozuru/scripts/dashboard.py ~/research
 画面の使い方は右上の「?」から開くヘルプにまとめています。
 文書は表示中に左下のボタンでPDFに保存でき、右上の吹き出しのボタンからは作者へ感想・要望を送れます。
 
+3.0ではダッシュボードからimoguiの洞察レポートと知識の地図も閲覧できるようになりました。
+サイドバー上部の円形切替ボタンから、imozuruの調査一覧・集計ホームと、imoguiの洞察一覧・知識の地図を切り替えられます。
+知識の地図では`shelf.json`（後述）で整理した親子の棚と、棚に未分類のトピックをズームできる入れ子の円図（Circle Packing）で俯瞰し、横断洞察や各トピックへ直接移動できます。
+洞察の生成後に元の原文が更新された場合は、更新バッジ（`原文 +N` など）で再点検の目安を表示します。
+
 ### スマホで見る
 
 ダッシュボードを配信すると、スマホのブラウザからも閲覧できます。
@@ -337,6 +342,23 @@ python3 skills/imogui/scripts/imogui.py build ./topic --sources ./topic/sources
 
 `--sources` で指定できるのは、調査フォルダの内側のフォルダだけです。
 洞察レポートがあると、`dashboard.py` が各トピックの文書欄の先頭に出し、束の書き出し（`--bundle`）と配信（`--serve`）にも含めます。
+
+### 複数トピックを横断する3層構成
+
+imoguiは1つのトピックだけでなく、調査フォルダ（既定 `~/research`）直下の `shelf.json` による親子の棚と `insights/<slug>/` の横断洞察を組み合わせ、複数トピックから共通原理をまとめる3層構成にも対応しています。
+`shelf` サブコマンドを使えば、調査フォルダの配置を変えずに、親子カテゴリと多重所属を `shelf.json` で管理できます。
+`catalog` サブコマンドは既存の洞察レポートの一覧と、生成後に原文が更新された洞察（stale）の有無をまとめて表示します。
+複数トピックを横断して洞察を作る場合も、`init` が出力した `synthesis.json` の骨組みをエージェントが埋めてから `check` と `build` を実行し、`shelf` と `catalog` で棚の登録や更新有無を管理します。
+
+```sh
+python3 skills/imogui/scripts/imogui.py init ~/research/insights/shared-principles --topics topic-a topic-b --category design
+# エージェントが synthesis.json の骨組みを埋めてから検査・書き出しを実行
+python3 skills/imogui/scripts/imogui.py check ~/research/insights/shared-principles --research-dir ~/research --strict
+python3 skills/imogui/scripts/imogui.py build ~/research/insights/shared-principles --research-dir ~/research
+python3 skills/imogui/scripts/imogui.py shelf set ~/research design --name 設計 --add-topic topic-a --add-topic topic-b --add-insight shared-principles
+python3 skills/imogui/scripts/imogui.py shelf tree ~/research
+python3 skills/imogui/scripts/imogui.py catalog ~/research
+```
 
 ## 設計の考え方
 

@@ -10,6 +10,8 @@ imozuruのバージョンごとの変更を記録します。
 
 ## [未公開]
 
+## [3.0.0] - 2026-12-06
+
 ### 追加
 
 - `skills/imozuru/LICENSE` に MIT License を同梱し、`SKILL.md` の frontmatter に `license: MIT` を追加しました。APM や手動で `skills/imozuru/` だけをコピーしたときも、ライセンス文が一緒に配布されるようにします。
@@ -41,6 +43,11 @@ imozuruのバージョンごとの変更を記録します。
 ### 修正
 
 - 文字コードを指定せずにテキストを読み書きする箇所があり、`EncodingWarning`（`python3 -X warn_default_encoding` で出る警告）の元になっていたため、`encoding="utf-8"` を明示しました（`report.py` と試験）。スクリプトに指定の無い読み書きが残っていないことを確かめる試験も追加しています。
+- セキュリティと品質の横断監査を受け、次の堅牢化を行いました。
+  - `watch.py`: フィード取得・更新の安全処理（サイズ上限・SSRF／不正URL検証・XML の安全な読み取り）を強化しました。
+  - `dashboard.py`: 配信（`--serve`）・知識の地図・静的出力のファイル境界・CSP・Escape キー処理・カスタムスクロールバーおよびアクセシビリティ（`prefers-reduced-motion` 等）を修正しました。
+  - `imogui.py`: 予約スラグ（`none`・`null`）の拒否、横断モードでの重複原文ハッシュの出典系統統合、および HTML メタ抽出の境界処理を強化しました。
+  - `fetch.py`・`ingest.py`: 入力検証と安全なエラー処理を補強しました。
 
 ## [2.3.3] - 2026-11-26
 
@@ -229,7 +236,8 @@ AIの判断能力は形式知・ノウハウを収集することで強化され
 - 検索結果から来るURL・本文・フィードを、他人が細工したものとして扱う。
 - 文字の層が無いPDFのOCRで、言語データから言語を選び、意味をなさない読み取りを失敗として扱う（#11）。
 
-[未公開]: https://github.com/MaryCache/imozuru/compare/v2.3.3...dev
+[未公開]: https://github.com/MaryCache/imozuru/compare/v3.0.0...dev
+[3.0.0]: https://github.com/MaryCache/imozuru/compare/v2.3.3...v3.0.0
 [2.3.3]: https://github.com/MaryCache/imozuru/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/MaryCache/imozuru/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/MaryCache/imozuru/compare/v2.3.0...v2.3.1

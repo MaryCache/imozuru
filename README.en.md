@@ -259,6 +259,11 @@ The "?" button at the top right opens the help, which explains each part of the 
 While a document is open, the button at the bottom left saves it as a PDF, and the speech-bubble button at the top right sends feedback to the author.
 The dashboard's labels are in Japanese.
 
+In 3.0, the dashboard also displays imogui insight reports and a Knowledge Map.
+A circular toggle button at the top of the sidebar switches between imozuru (topic list and summary home) and imogui (insight list and Knowledge Map).
+The Knowledge Map renders hierarchical shelves defined in `shelf.json` (see below) and uncategorised topics as a zoomable nested circle-packing view, letting users jump directly to cross-topic insights or individual topics.
+When source files are updated after an insight report was built, an update badge (such as `原文 +N`) flags it for review.
+
 ### On a phone
 
 Serving the dashboard lets you open it in a phone's browser.
@@ -341,6 +346,23 @@ python3 skills/imogui/scripts/imogui.py build ./topic --sources ./topic/sources
 
 `--sources` can only point to a folder inside the topic folder.
 When an insight report exists, `dashboard.py` shows it at the top of each topic's documents, and includes it in the bundle export (`--bundle`) and in serving (`--serve`).
+
+### Three-layer structure across topics
+
+In addition to single-topic synthesis, imogui supports a three-layer structure that combines topic sources, hierarchical shelves in `shelf.json` directly under the research folder (default `~/research`), and cross-topic insights under `insights/<slug>/` to extract shared principles across multiple topics.
+With the `shelf` subcommand, users can organise parent/child categories and multi-category membership in `shelf.json` without moving topic folders on disk.
+The `catalog` subcommand lists existing insight reports together with whether any underlying sources have changed since each build (`stale`).
+For cross-topic insights, the flow is the same: an agent fills in the `synthesis.json` skeleton created by `init`, runs `check` and `build`, and manages shelves and freshness with `shelf` and `catalog`.
+
+```sh
+python3 skills/imogui/scripts/imogui.py init ~/research/insights/shared-principles --topics topic-a topic-b --category design
+# Have the agent fill in the synthesis.json skeleton before running check and build
+python3 skills/imogui/scripts/imogui.py check ~/research/insights/shared-principles --research-dir ~/research --strict
+python3 skills/imogui/scripts/imogui.py build ~/research/insights/shared-principles --research-dir ~/research
+python3 skills/imogui/scripts/imogui.py shelf set ~/research design --name Design --add-topic topic-a --add-topic topic-b --add-insight shared-principles
+python3 skills/imogui/scripts/imogui.py shelf tree ~/research
+python3 skills/imogui/scripts/imogui.py catalog ~/research
+```
 
 ## Design
 
