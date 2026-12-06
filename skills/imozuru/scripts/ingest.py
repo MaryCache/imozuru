@@ -264,7 +264,13 @@ def ingest_file(
 
     if code == 0 and move_processed:
         dest_dir = src_path.parent / "_processed"
+        if dest_dir.is_symlink() or (dest_dir.exists() and not dest_dir.is_dir()):
+            print(f"移動先 _processed が不正（symlink またはディレクトリでない）: {dest_dir}", file=sys.stderr)
+            return 2
         dest_dir.mkdir(exist_ok=True)
+        if not _is_within(_canonical(dest_dir), _canonical(src_path.parent)):
+            print(f"移動先 _processed が境界外を指している: {dest_dir}", file=sys.stderr)
+            return 2
         src_path.replace(dest_dir / src_path.name)
         if sidecar_path is not None and sidecar_path.exists():
             sidecar_path.replace(dest_dir / sidecar_path.name)

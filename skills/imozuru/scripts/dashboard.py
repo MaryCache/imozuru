@@ -62,7 +62,7 @@ CHECK_ITEM = re.compile(r"^\s*-\s*\[([ xX])\]\s*(.+)$", re.M)
 SOURCE_ROW = re.compile(r"^\|(.+)\|\s*$", re.M)
 URL = re.compile(r"https?://[^\s|)>\]]+")
 # 日本語のフォルダ名を残しつつ、CSS の構文になる文字を一覧に入れない（2026-10-22 脆弱性レビュー）
-SLUG = re.compile(r"[\w-]+")
+SLUG = re.compile(r"[\w-]{1,120}")
 INSIGHTS_DIRNAME = "insights"
 # imogui.py が insight.html の <head> に埋め込む原文スナップショット（単一: v1、横断: v2）
 SNAPSHOT_META = re.compile(r'<meta\s+name="imogui-sources-snapshot"\s+content="v1:(\d+):([0-9a-f]{16})"\s*/?>')
@@ -180,10 +180,29 @@ def match_run(slug: str, runs: list[dict]) -> dict | None:
 
 
 def count_sources(src: Path) -> int:
-    """原文の本数。同じ名前の .pdf と .txt は1本と数える。symlink は境界外へ抜ける経路になるため数えない。"""
+    """原文の本数。sources_snapshot と同じ走査規則（再帰・隠しファイル除外・symlink 除外・同語幹1本）で数える。"""
     if src.is_symlink() or not src.is_dir():
         return 0
-    stems = {p.stem for p in src.iterdir() if not p.is_symlink() and p.is_file()}
+    base = Path(os.path.realpath(src))
+    stems: set[tuple[str, str]] = set()
+    for dirpath, dirs, files in os.walk(base, followlinks=False):
+        dirs[:] = sorted(
+            d for d in dirs
+            if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))
+        )
+        cur_dir = Path(dirpath)
+        rel_dir = "" if cur_dir == base else cur_dir.relative_to(base).as_posix()
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            full = cur_dir / fname
+            if os.path.islink(full):
+                continue
+            try:
+                if stat.S_ISREG(os.lstat(full).st_mode):
+                    stems.add((rel_dir, full.stem))
+            except OSError:
+                continue
     return len(stems)
 
 
@@ -226,14 +245,23 @@ def sources_snapshot(src: Path) -> tuple[int, str]:
     return len(stems), overall.hexdigest()[:16]
 
 
+def _read_html_head(path: Path) -> str:
+    """HTML 先頭のメタ領域（<style> または </head> まで、最大 64 KiB）を読む。"""
+    try:
+        with io.FileIO(path, "rb") as f:
+            raw = f.read(65536).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    cut = raw.lower().find("<style")
+    return raw[:cut] if cut >= 0 else raw.split("</head>", 1)[0]
+
+
 def insight_snapshot(path: Path) -> tuple[int, str] | None:
     """insight.html の先頭から生成時点のスナップショットを読む。記録が無い旧版や読めないときは None。"""
     if not topic_file(path):
         return None
-    try:
-        with io.FileIO(path, "rb") as f:
-            head = f.read(8192).decode("utf-8", errors="replace")
-    except OSError:
+    head = _read_html_head(path)
+    if not head:
         return None
     m = SNAPSHOT_META.search(head)
     if not m:
@@ -282,7 +310,7 @@ def load_shelf(root: Path) -> dict[str, dict]:
         data = json.loads(read(path) or "null")
     except ValueError:
         return {}
-    if not isinstance(data, dict) or not isinstance(data.get("categories"), dict):
+    if not isinstance(data, dict) or data.get("schema_version") != 1 or type(data.get("schema_version")) is not int or not isinstance(data.get("categories"), dict):
         return {}
     cats: dict[str, dict] = {}
     for cid, entry in data["categories"].items():
@@ -301,18 +329,20 @@ def load_shelf(root: Path) -> dict[str, dict]:
             if isinstance(entry.get("insights"), list) else []
         cats[cid] = {"name": name.strip(), "parent": parent, "summary": summary.strip(),
                      "topics": list(dict.fromkeys(topics)), "insights": list(dict.fromkeys(insights))}
-    # 存在しない親や循環参照を安全に外す
-    for cid, entry in cats.items():
+    # 存在しない親を外し、循環参照は閉路を閉じた辺だけを外す（閉路外の正常な子カテゴリの親は壊さない）
+    for entry in cats.values():
         if entry["parent"] not in cats:
             entry["parent"] = None
-            continue
+    for cid in sorted(cats):
         seen = {cid}
-        cur = entry["parent"]
+        prev = cid
+        cur = cats[cid]["parent"]
         while cur is not None:
             if cur in seen:
-                entry["parent"] = None
+                cats[prev]["parent"] = None
                 break
             seen.add(cur)
+            prev = cur
             cur = cats[cur]["parent"] if cur in cats else None
     return cats
 
@@ -350,12 +380,7 @@ def collect_insights(root: Path, cats: dict[str, dict]) -> list[dict]:
             continue
         docs = [(n, lbl) for n, lbl in (("insight.html", "洞察レポート"), ("insight.md", "insight.md"))
                 if topic_file(d / n)]
-        head = ""
-        try:
-            with io.FileIO(html_p, "rb") as f:
-                head = f.read(8192).decode("utf-8", errors="replace")
-        except OSError:
-            pass
+        head = _read_html_head(html_p)
         title = question = thesis = date = ""
         topics_list: list[str] = []
         cat_id: str | None = None
@@ -466,7 +491,7 @@ def topic_info(d: Path, runs: list[dict]) -> dict:
     rounds = [int(n) for n in ROUND_HEAD.findall(log_text)]
     records = load_jsonl(d / "queries.jsonl")
     if records:
-        rounds += [r.get("round", 0) for r in records if isinstance(r.get("round"), int)]
+        rounds += [r.get("round", 0) for r in records if type(r.get("round")) is int]
     # 周は SKILL.md の定義どおり、1周目以降にたどった周の数（0周目は地図づくりなので数えない）。
     # 台帳（runs.md）は行によって 0周目を数えたり数えなかったりするので、台帳の値は別に原文のまま見せる
     info["rounds"] = len({r for r in rounds if r >= 1}) if rounds else None
@@ -481,9 +506,12 @@ def topic_info(d: Path, runs: list[dict]) -> dict:
         except ValueError:
             data = None
         if isinstance(data, dict):
-            info.setdefault("stopped", data.get("stopped", ""))
+            stopped = data.get("stopped")
+            if isinstance(stopped, str) and stopped:
+                info.setdefault("stopped", stopped)
             if not claims and isinstance(data.get("claims"), list):
-                claims = [(c.get("claim", ""), c.get("status", "")) for c in data["claims"] if isinstance(c, dict)]
+                claims = [(c.get("claim", ""), c.get("status", "")) for c in data["claims"]
+                          if isinstance(c, dict) and isinstance(c.get("claim", ""), str) and isinstance(c.get("status", ""), str)]
     if not claims:
         claims = [(text.strip(), "根拠あり" if mark.lower() == "x" else "未確認")
                   for mark, text in CHECK_ITEM.findall(section(map_text, "調査の論点"))]
@@ -497,7 +525,7 @@ def topic_info(d: Path, runs: list[dict]) -> dict:
     info["reason_class"] = classify(reason) if reason else "記録欠落"
 
     info["searches"] = len(records) if records else None
-    info["hits"] = sum(len(r.get("hits", [])) for r in records) if records else None
+    info["hits"] = sum(len(r["hits"]) for r in records if isinstance(r.get("hits"), list)) if records else None
     fetches = load_jsonl(d / "fetch-log.jsonl")
     info["fetch_ok"] = sum(1 for f in fetches if f.get("status") == "OK") if fetches else None
     info["fetch_ng"] = sum(1 for f in fetches if f.get("status") == "FAIL") if fetches else None
@@ -532,11 +560,19 @@ def write_bundle(topics: list[dict], root: Path, dest: Path) -> int:
     # 途中まで書いてからリンクに気付くと、既存の束も壊すので先に全出力先を調べる（2026-10-22 脆弱性レビュー）
     paths = [dest / "index.html", dest / ICON.name]
     paths += [dest / t["slug"] for t in topics]
-    paths += [dest / t["slug"] / name for t in topics for name, _ in t["docs"]]
+    for t in topics:
+        for name, _ in t["docs"]:
+            paths.append(dest / t["slug"] / name)
+            if name.endswith(".md"):
+                paths.append(dest / t["slug"] / f"{name}.html")
     if cross_insights:
         paths.append(dest / INSIGHTS_DIRNAME)
         paths += [dest / INSIGHTS_DIRNAME / ins["slug"] for ins in cross_insights]
-        paths += [dest / INSIGHTS_DIRNAME / ins["slug"] / name for ins in cross_insights for name, _ in ins["docs"]]
+        for ins in cross_insights:
+            for name, _ in ins["docs"]:
+                paths.append(dest / INSIGHTS_DIRNAME / ins["slug"] / name)
+                if name.endswith(".md"):
+                    paths.append(dest / INSIGHTS_DIRNAME / ins["slug"] / f"{name}.html")
     for path in paths:
         for p in (path, *path.parents):
             if p.is_symlink():
@@ -545,7 +581,7 @@ def write_bundle(topics: list[dict], root: Path, dest: Path) -> int:
         print(f"束の置き場は調査の置き場の外にする: {dest}", file=sys.stderr)
         return 2
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "index.html").write_text(render(topics, root), encoding="utf-8")
+    (dest / "index.html").write_text(render(topics, root, bundled=True), encoding="utf-8")
     files = ["index.html"]
     if ICON.is_file():
         shutil.copyfile(ICON, dest / ICON.name)
@@ -556,11 +592,17 @@ def write_bundle(topics: list[dict], root: Path, dest: Path) -> int:
             src = root / t["slug"] / name
             if not topic_file(src):
                 continue
+            raw = src.read_bytes()
             if name.endswith(".html"):
-                (dest / t["slug"] / name).write_bytes(with_back(name, src.read_bytes(), t["slug"]))
+                (dest / t["slug"] / name).write_bytes(with_back(name, raw, t["slug"]))
+                files.append(f'{t["slug"]}/{name}')
             else:
                 shutil.copyfile(src, dest / t["slug"] / name)
-            files.append(f'{t["slug"]}/{name}')
+                files.append(f'{t["slug"]}/{name}')
+                if name.endswith(".md"):
+                    # 静的配信した束の iframe でも .md を text/html として読めるよう、戻るボタン付き HTML ファイルも出力する
+                    (dest / t["slug"] / f"{name}.html").write_bytes(with_back(name, raw, t["slug"]))
+                    files.append(f'{t["slug"]}/{name}.html')
     for ins in cross_insights:
         for name, _ in ins["docs"]:
             out_dir = dest / INSIGHTS_DIRNAME / ins["slug"]
@@ -568,13 +610,17 @@ def write_bundle(topics: list[dict], root: Path, dest: Path) -> int:
             src = root / INSIGHTS_DIRNAME / ins["slug"] / name
             if not topic_file(src):
                 continue
+            raw = src.read_bytes()
+            back_href = f"../../index.html#i-{esc(ins['slug'])}"
             if name.endswith(".html"):
-                (out_dir / name).write_bytes(
-                    with_back(name, src.read_bytes(), ins["slug"], back_href=f"../../index.html#i-{esc(ins['slug'])}")
-                )
+                (out_dir / name).write_bytes(with_back(name, raw, ins["slug"], back_href=back_href))
+                files.append(f'{INSIGHTS_DIRNAME}/{ins["slug"]}/{name}')
             else:
                 shutil.copyfile(src, out_dir / name)
-            files.append(f'{INSIGHTS_DIRNAME}/{ins["slug"]}/{name}')
+                files.append(f'{INSIGHTS_DIRNAME}/{ins["slug"]}/{name}')
+                if name.endswith(".md"):
+                    (out_dir / f"{name}.html").write_bytes(with_back(name, raw, ins["slug"], back_href=back_href))
+                    files.append(f'{INSIGHTS_DIRNAME}/{ins["slug"]}/{name}.html')
     size = sum((dest / f).stat().st_size for f in files)
     for f in files:
         print(f)
@@ -655,7 +701,10 @@ def with_back(name: str, data: bytes, slug: str, hud: bool = True, print_now: bo
     return (text[:i] + hud + text[i:] if i >= 0 else text + hud).encode()
 
 
-def make_handler(root: Path, runs: list[dict], token: str):
+SERVE_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{16,128}")
+
+
+def make_handler(root: Path, runs: list[dict], token: str, runs_path: Path | None = None):
     """ページと文書だけを返す読み取り専用の窓口。返す先は collect() の文書の一覧に在るものに限る＝
     パスを組み立てて開かないので、sources/ や置き場の外へは届かない。
     合言葉は最初に ?k= で受け取り、以後は cookie で通す（Tailscale の外へ出す道具で開いたときの最後の鍵）"""
@@ -698,7 +747,8 @@ def make_handler(root: Path, runs: list[dict], token: str):
                 return self.reply(403, "text/plain; charset=utf-8", "合言葉が要る（起動したときに出た URL で開く）".encode())
             if path == "/manifest.webmanifest":
                 return self.reply(200, "application/manifest+json", json.dumps(manifest(token), ensure_ascii=False).encode())
-            topics = collect(root, runs)
+            active_runs = load_runs(runs_path) if runs_path is not None else runs
+            topics = collect(root, active_runs)
             if path in ("/", "/index.html"):
                 body = render(topics, root, served=True).encode()
                 ctype = "text/html; charset=utf-8"
@@ -726,13 +776,15 @@ def make_handler(root: Path, runs: list[dict], token: str):
                 body = with_back(name, src.read_bytes(), slug, hud="embed" not in q,
                                  print_now="print" in q, back_href=back_href)
                 ctype = "text/html; charset=utf-8"
-            extra = {"Set-Cookie": f"imozuru={token}; Path=/; HttpOnly; SameSite=Strict"} if token and given else {}
+            secure_attr = "; Secure" if host.partition(":")[0].endswith(".ts.net") else ""
+            extra = {"Set-Cookie": f"imozuru={token}; Path=/; HttpOnly; SameSite=Strict{secure_attr}"} if token and given else {}
             self.reply(200, ctype, body, extra)
 
         def reply(self, code, ctype, body, extra=None):
             self.send_response(code)
             for k, v in {"Content-Type": ctype, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-                         "Referrer-Policy": "no-referrer", **(extra or {})}.items():
+                         "Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN",
+                         "Content-Security-Policy": "frame-ancestors 'self'", **(extra or {})}.items():
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -758,18 +810,21 @@ def manifest(token: str) -> dict:
                       for p, n in zip(APP_ICONS, (192, 512)) if APP_ICONS[p].is_file()]}
 
 
-def serve(root: Path, runs: list[dict], port: int) -> int:
+def serve(root: Path, runs: list[dict], port: int, runs_path: Path | None = None) -> int:
     """自分の PC の中（127.0.0.1）だけで開く。スマホへは Tailscale serve などで中継する。
     開くたびに置き場を読み直すので、調べものが増えても立て直さなくてよい"""
     import secrets
     from http.server import ThreadingHTTPServer
     token = os.environ.get("IMOZURU_SERVE_TOKEN")
-    # 固定の短い鍵は総当たりできるので、生成する鍵と同様に十分な長さを求める（2026-10-22 脆弱性レビュー）
+    # 固定の短い鍵や CRLF・セミコロン等のヘッダ破壊文字を拒否する（HTTP ヘッダ／Cookie／manifest 防御）
     if token is not None and len(token) < 16:
         print("IMOZURU_SERVE_TOKEN は16文字以上にしてください", file=sys.stderr)
         return 2
+    if token is not None and not SERVE_TOKEN_RE.fullmatch(token):
+        print("IMOZURU_SERVE_TOKEN は16〜128文字の英数字・ハイフン・アンダースコアにしてください", file=sys.stderr)
+        return 2
     token = token if token is not None else secrets.token_urlsafe(16)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(root, runs, token))
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(root, runs, token, runs_path=runs_path))
     print(f"→ http://127.0.0.1:{port}/?k={token}", flush=True)
     print("この PC の中だけで開いている。スマホへは Tailscale serve で中継する（SKILL.md）。止めるときは Ctrl+C", flush=True)
     try:
@@ -825,22 +880,50 @@ def collect(root: Path, runs: list[dict]) -> list[dict]:
 
 
 def main() -> int:
-    args = sys.argv[1:]
-    runs_path = out = None
-    if "--runs" in args:
-        i = args.index("--runs")
-        runs_path = Path(args[i + 1]).expanduser()
-        del args[i:i + 2]
-    if "--out" in args:
-        i = args.index("--out")
-        out = Path(args[i + 1]).expanduser()
-        del args[i:i + 2]
-    bundle = None
-    if "--bundle" in args:
-        i = args.index("--bundle")
-        bundle = Path(args[i + 1]).expanduser()
-        del args[i:i + 2]
-    root = Path(args[0] if args else "~/research").expanduser()
+    args = list(sys.argv[1:])
+    runs_path = out = bundle = None
+    dump = False
+    serve_port: int | None = None
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--runs", "--out", "--bundle"):
+            if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                print(f"{a} の後ろにパスを指定してください", file=sys.stderr)
+                return 2
+            val = Path(args[i + 1]).expanduser()
+            if a == "--runs":
+                runs_path = val
+            elif a == "--out":
+                out = val
+            else:
+                bundle = val
+            i += 2
+        elif a == "--dump":
+            dump = True
+            i += 1
+        elif a == "--serve":
+            if i + 1 < len(args) and re.fullmatch(r"[0-9]+", args[i + 1]):
+                port = int(args[i + 1])
+                if not (1 <= port <= 65535):
+                    print(f"ポート番号が範囲外: {port}", file=sys.stderr)
+                    return 2
+                serve_port = port
+                i += 2
+            else:
+                serve_port = 8765
+                i += 1
+        elif a.startswith("-"):
+            print(f"不明なオプション: {a}", file=sys.stderr)
+            return 2
+        else:
+            positional.append(a)
+            i += 1
+    if len(positional) > 1:
+        print(f"位置引数が多すぎます: {' '.join(positional)}", file=sys.stderr)
+        return 2
+    root = Path(positional[0] if positional else "~/research").expanduser()
     if not root.is_dir():
         print(f"調査の置き場が無い: {root}", file=sys.stderr)
         return 2
@@ -848,7 +931,7 @@ def main() -> int:
     for t in topics:
         if len(t["title"]) > TITLE_MAX:
             print(f"題が長い（{len(t['title'])}字・{TITLE_MAX}字まで）: {t['slug']}/map.md「{t['title']}」", file=sys.stderr)
-    if "--dump" in args:
+    if dump:
         for t in topics:
             print("\t".join(str(x) for x in (t["slug"], t["date"], t["rounds"], t["sources"], len(t["hosts"]),
                                              t["reason_class"], (t["run"] or {}).get("周", "-"),
@@ -860,16 +943,16 @@ def main() -> int:
         except (OSError, ValueError) as e:
             print(f"束を書き出せない: {e}", file=sys.stderr)
             return 2
-    if "--serve" in args:
-        i = args.index("--serve")
-        port = int(args[i + 1]) if i + 1 < len(args) and args[i + 1].isdigit() else 8765
-        return serve(root, load_runs(runs_path), port)
+    if serve_port is not None:
+        return serve(root, load_runs(runs_path), serve_port, runs_path=runs_path)
     out = out or root / "index.html"
+    out.parent.mkdir(parents=True, exist_ok=True)
     # 固定名では事前に置かれたリンクを踏む。同じディレクトリなら置換も一度で済む（2026-10-22 脆弱性レビュー）
     fd, tmp = tempfile.mkstemp(dir=out.parent, prefix="." + out.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(render(topics, root))
+        os.chmod(tmp, 0o644)
         os.replace(tmp, out)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -1157,7 +1240,7 @@ transition:transform .15s}}
 .tbtn:active{{transform:scale(.94)}}
 .tbtn:focus-visible{{outline:2px solid var(--ivory);outline-offset:3px}}
 body.open .tools{{opacity:0;pointer-events:none}}
-@media (max-width:760px){{.home .card{{padding:18px 14px 14px}}
+@media (max-width:760px){{.home .card{{padding:30px 14px 14px}}
  /* スマホの本体は中でスクロールする箱。既定では地の模様が箱に貼りついて札だけが滑るので、模様も一緒に動かす（札はコルク板に留めた標本） */
  main{{background-attachment:local}}
  /* スマホでは帯と一緒に右へずらす。画面に残したまま薄くすると、帯から取り残されて見えた（2026-10-22 ユーザーの指摘「ヘルプボタンがズレてた」） */
@@ -1416,7 +1499,7 @@ footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid va
 /* --- 標本箱（2026-10-21 協議: カードの一式をやめ、大胆さは詳細の紙面1か所に集める） --- */
 /* ロゴは一覧の頭に固定し、項目はその下へ流れて消える（2026-10-21 ユーザーの指摘「ロゴの下をぼけながらフェードアウト」）。
    ロゴの面は一覧の上に重ね、背景のぼかしと地の色を下へ向けて薄くする。一覧はロゴの高さぶん下から始める */
-.brand{position:absolute;top:0;left:0;right:0;height:var(--brand-h);z-index:2;pointer-events:none;display:flex;flex-direction:column;align-items:flex-start;padding:16px 16px 0}
+.brand{position:absolute;top:0;left:0;right:0;height:var(--brand-h);z-index:6;pointer-events:none;display:flex;flex-direction:column;align-items:flex-start;padding:16px 16px 0}
 /* 棚の切り替え（タブ帯を廃止し、左の現在ロゴ＋右端の相手ブランド円形印章ボタンの 1 行へ収める） */
 .brand-row{display:flex;align-items:center;justify-content:space-between;gap:10px;align-self:stretch;pointer-events:auto}
 .brand .home-link{position:relative;flex:1 1 auto;min-width:0;height:54px;display:block;border-radius:6px;pointer-events:auto}
@@ -1424,7 +1507,7 @@ footer{color:var(--sub);font-size:.78rem;margin-top:48px;border-top:1px solid va
 .brand .home-link .lg{position:absolute;left:0;right:0;top:0;height:54px;max-width:100%;display:flex;align-items:center;
  transition:opacity .22s cubic-bezier(.2,.8,.2,1),transform .22s cubic-bezier(.2,.8,.2,1)}
 .brand .home-link .lg svg{height:auto;max-height:52px;width:auto;max-width:100%;display:block}
-body:not(.js) .shelf-toggle{display:none}
+body:not(.js) .shelf-toggle,body:not(.js) .find,body:not(.js) .pager{display:none}
 .brand .home-link .lg[data-brand="imogui"]{opacity:0;transform:translateY(3px);pointer-events:none}
 body.shelf-imogui .brand .home-link .lg[data-brand="imozuru"]{opacity:0;transform:translateY(3px);pointer-events:none}
 body.shelf-imogui .brand .home-link .lg[data-brand="imogui"]{opacity:1;transform:none;pointer-events:auto}
@@ -1868,7 +1951,7 @@ dwstop();dwp=true;dwf=false;dw.hidden=true;dv.classList.remove('fail');dv.classL
 dwt1=setTimeout(function(){if(q===dwq&&dwp)dwset('wait')},800);
 dwt3=setTimeout(function(){if(q===dwq&&dwp&&dwprb)dwask(q,'manifest.webmanifest','quiet')},3000);
 dwt2=setTimeout(function(){if(q!==dwq||!dwp||dwf)return;dwset('slow');if(dwprb)dwask(q,'manifest.webmanifest','slow')},10000);
-try{if(cur)fr.contentWindow.location.replace(u);else fr.src=u}catch(x){fr.src=u}cur=u}
+try{if(cur)fr.contentWindow.location.replace(u);else fr.src=u}catch(x){fr.src=u}fr.setAttribute('data-cur',u);cur=u}
 // Safari は枠を置いたときの about:blank でも load を出すので、読み込みを頼んだあと（dwp）だけ見る。
 // ファイルを直接開いたページは枠の中を読めないので、読み終わったら成功とする
 fr.addEventListener('load',function(){if(!dwp)return;dwp=false;var d=null,q=dwq;try{d=fr.contentDocument}catch(x){}
@@ -1894,10 +1977,12 @@ var curKey='';
 if(doc){var ps=doc.split('/'),isCr=ps[0]==='insights'&&ps[1];
 document.querySelector('.dochud').setAttribute('data-href',isCr?'#i-'+ps[1]:'#t-'+ps[0]);
 curKey=isCr?'insights/'+ps[1]:ps[0]}
-document.querySelectorAll('aside a.cur').forEach(function(x){x.classList.remove('cur')});
-if(curKey){var cl=document.querySelector('aside li[data-slug="'+CSS.escape(curKey)+'"]>a');if(cl)cl.classList.add('cur')}
-// 失敗した文書は、もう一度開いたときに頼み直す
-if(doc){var u=doc+(dwweb?'?embed=1':'');if(u!==cur||dwf)dwgo(u,doc)}}
+document.querySelectorAll('aside a.cur').forEach(function(x){x.classList.remove('cur');x.removeAttribute('aria-current')});
+if(curKey){var cl=document.querySelector('aside li[data-slug="'+CSS.escape(curKey)+'"]>a');if(cl){cl.classList.add('cur');cl.setAttribute('aria-current','page')}}
+else if(el&&el.id){var cl2=document.querySelector('aside a[data-href="#'+CSS.escape(el.id)+'"]');if(cl2){cl2.classList.add('cur');cl2.setAttribute('aria-current','page')}}
+// 失敗した文書は、もう一度開いたときに再取得する。別画面へ戻ったら進行中の待ちをリセットする
+if(doc){var u=doc+(dwweb?'?embed=1':'');if(u!==cur||dwf)dwgo(u,doc)}
+else{dwstop();dwp=false;dwf=false;dwq++;cur='';dv.classList.remove('pend','fail');dw.hidden=true}}
 b.classList.add('js');show();
 function swap(hash,after){var apply=function(){if(location.hash!==hash){ours=true;location.hash=hash}show();top0();marks();if(after)after();enter()};
 if(RM||!vw.animate){apply();return}if(busy)busy.cancel();
@@ -2107,9 +2192,9 @@ if(announce)live.textContent=shelf+' を表示（'+shown.length+'件）'}
 if(shTog)shTog.addEventListener('click',function(){setShelf(shelf==='imogui'?'imozuru':'imogui',true)});
 // 知識の地図の詳細札から、該当カテゴリのトピック絞り込み・洞察/トピック遷移を受ける
 addEventListener('imogui:filter-category',function(e){var q=e.detail&&typeof e.detail.query==='string'?e.detail.query:'';
-if(!q)return;setShelf('imozuru',false);fi.value=q;refilter();
+if(!q)return;
 if(m.matches){setOpen(true)}else if(b.classList.contains('collapsed')){b.classList.remove('collapsed');b.style.setProperty('--side',last+'px');st(String(last))}
-fi.focus()});
+setShelf('imozuru',false);fi.value=q;refilter();fi.focus()});
 addEventListener('imogui:open-hash',function(e){var h=e.detail&&typeof e.detail.hash==='string'?e.detail.hash:'';
 if(!h)return;var closing=m.matches&&b.classList.contains('open');swap(h,closing?function(){pushed=false;setOpen(false)}:null)});
 if(shNone)shNone.querySelector('button').addEventListener('click',function(){setShelf('imozuru',true);if(shTog)shTog.focus()});
@@ -2195,7 +2280,7 @@ setTimeout(function(){fm.reset();fd.classList.add('sent');var c=fd.querySelector
 // iPhone と Safari は枠の文書の印刷を頼んでも画面全体を刷るので、文書だけを1枚のページとして開き、そこで印刷の画面を出す（窓口の ?print=1）
 var pb=document.querySelector('.docprint'),fr=document.querySelector('#docview iframe'),PCSS=@@PRINT_CSS@@;
 if(pb&&fr)pb.addEventListener('click',function(){var w=fr.contentWindow,d=null;try{d=w.document;if(!d.body)d=null}catch(x){d=null}
-if(!d){window.open(fr.src,'_blank','noopener');return}
+if(!d){window.open(fr.getAttribute('data-cur')||fr.src,'_blank','noopener');return}
 if(web&&(ios||plat==='safari')){location.href=w.location.pathname+'?print=1';return}
 if(!d.getElementById('imz-print')){var s=d.createElement('style');s.id='imz-print';s.textContent=PCSS;d.head.appendChild(s)}
 var op=[];d.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.notes>li>details:not([open])').forEach(function(x){x.open=true;op.push(x)});
@@ -2670,8 +2755,13 @@ svgEl.addEventListener('click',function(e){
   }else{selectedNode=n;expandedNodeId=null;renderDetail();drawPack()}
 });
 resetBtn.addEventListener('click',function(){zoomTo(rootNode,false)});
-mapSec.addEventListener('keydown',function(e){
-  if(e.key==='Escape'&&focusNode&&focusNode.parent){e.preventDefault();zoomTo(focusNode.parent,false)}
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Escape'||!focusNode||!focusNode.parent)return;
+  if(!document.body.classList.contains('shelf-imogui')||document.body.classList.contains('doc'))return;
+  if(document.querySelector('dialog[open]')||document.querySelector('.topic.on'))return;
+  var ae=document.activeElement;
+  if(ae&&(ae.id==='find'||ae.tagName==='INPUT'||ae.tagName==='TEXTAREA'))return;
+  e.preventDefault();zoomTo(focusNode.parent,false);
 });
 
 rootNode=enrich(payload.root,null,0);
@@ -2701,7 +2791,7 @@ def offline_html() -> str:
     """代わりの画面。見出しと説明は @@H@@・@@LEAD@@、窓口の置き場所は @@SCOPE@@ のまま返し、service worker が入れる"""
     js_hash = "'sha256-" + base64.b64encode(hashlib.sha256(OFFLINE_JS.encode()).digest()).decode() + "'"
     csp = ("default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-           f"img-src data:; connect-src 'self'; script-src {js_hash}")
+           f"img-src data:; connect-src 'self'; base-uri 'none'; script-src {js_hash}")
     css = (f':root{{{palette.css_vars(palette.DASH)}--head:{THEME["head"]},"Hiragino Mincho ProN","Yu Mincho",serif;'
            '--serif:"Noto Serif JP","Hiragino Mincho ProN","Yu Mincho",serif;color-scheme:dark}'
            "*{box-sizing:border-box}html,body{margin:0}"
@@ -2796,7 +2886,7 @@ def title_of(t: dict) -> str:
     return t.get("title") or t["question"] or t["slug"]
 
 
-def topic_html(t: dict, cat_paths: list[str] | None = None, linked_insights: list[dict] | None = None) -> str:
+def topic_html(t: dict, cat_paths: list[str] | None = None, linked_insights: list[dict] | None = None, *, bundled: bool = False) -> str:
     run = t["run"] or {}
     rounds = "記録なし" if t["rounds"] is None else f"{t['rounds']} 周"
     # 台帳の値は、数えた値と食い違うときだけ短く添える（説明は #guide の節に置く）。
@@ -2837,9 +2927,11 @@ def topic_html(t: dict, cat_paths: list[str] | None = None, linked_insights: lis
             stale_html = (f'<p class="note stale-note">洞察レポート生成後に原文が更新されています（{esc(stale_label(t))}・'
                           f'生成時 {t["insight_snap_count"]} 本 → 現在 {t["insight_cur_count"]} 本）。'
                           '反映するには imogui で再生成してください。</p>')
+        def doc_ref(name: str) -> str:
+            return f"{name}.html" if bundled and name.endswith(".md") else name
         out.append('<div class="card"><h3>文書</h3><div class="docs">'
                    # data-doc があれば、スクリプトがダッシュボードの本体の枠に開く。動かないときは href の別ページで開く
-                   + "".join(f'<a href="{esc(t["slug"])}/{esc(name)}" data-doc="{esc(t["slug"])}/{esc(name)}">{esc(label)}</a>'
+                   + "".join(f'<a href="{esc(t["slug"])}/{esc(doc_ref(name))}" data-doc="{esc(t["slug"])}/{esc(doc_ref(name))}">{esc(label)}</a>'
                              for name, label in t["docs"]) + f"</div>{stale_html}</div>")
     if linked_insights:
         out.append('<div class="card"><h3>このトピックを含む横断洞察</h3><div class="docs">'
@@ -2855,7 +2947,7 @@ def topic_html(t: dict, cat_paths: list[str] | None = None, linked_insights: lis
     return "\n".join(out)
 
 
-def insight_detail_html(ins: dict, topic_titles: dict[str, str]) -> str:
+def insight_detail_html(ins: dict, topic_titles: dict[str, str], *, bundled: bool = False) -> str:
     """横断・親カテゴリ洞察（insights/<slug>/）の詳細カード。戻る HUD の着地先と元トピックへの導線を持つ。"""
     facts = [("日付", esc(ins["date"] or "記録なし"))]
     if ins["category_path"]:
@@ -2876,8 +2968,10 @@ def insight_detail_html(ins: dict, topic_titles: dict[str, str]) -> str:
         stale_html = (f'<p class="note stale-note">洞察レポート生成後に材料トピックの原文が更新されています（{esc(stale_label(ins))}・'
                       f'生成時 {ins["insight_snap_count"]} 本 → 現在 {ins["insight_cur_count"]} 本）。'
                       '反映するには imogui で再生成してください。</p>')
+    def ins_doc_ref(name: str) -> str:
+        return f"{name}.html" if bundled and name.endswith(".md") else name
     out.append('<div class="card"><h3>文書</h3><div class="docs">'
-               + "".join(f'<a href="{esc(ins["doc_prefix"])}/{esc(name)}" data-doc="{esc(ins["doc_prefix"])}/{esc(name)}">{esc(label)}</a>'
+               + "".join(f'<a href="{esc(ins["doc_prefix"])}/{esc(ins_doc_ref(name))}" data-doc="{esc(ins["doc_prefix"])}/{esc(ins_doc_ref(name))}">{esc(label)}</a>'
                          for name, label in ins["docs"]) + f"</div>{stale_html}</div>")
     if ins["topics"]:
         links = []
@@ -3377,7 +3471,7 @@ def feedback_html(form: dict) -> str:
             f'<button class="x" type="button" aria-label="閉じる" data-close>{CLOSE_ICON}</button></div></dialog>')
 
 
-def render(topics: list[dict], root: Path, served: bool = False) -> str:
+def render(topics: list[dict], root: Path, served: bool = False, bundled: bool = False) -> str:
     """served は窓口（--serve）から返すとき。アプリとして入れる指定（manifest）を付ける。ファイルに書き出すページは入れられないので付けない"""
     form = feedback_form()
     # 公開版の外で動かしたときなど、SVG が無ければ文字へフォールバックする
@@ -3467,8 +3561,8 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
             f'{pager_html("pc")}<button class="grip" type="button" aria-label="サイドバーを開く・閉じる（ドラッグでも動く）"></button></div>',
             '<button class="shade" type="button" aria-label="サイドバーを閉じる" tabindex="-1"></button><div class="frame" aria-hidden="true"></div>',
             '<main><div class="view">', home_html(topics, cross_insights), map_home_html(topics, cats, cross_insights),
-            *[insight_detail_html(ins, topic_titles) for ins in cross_insights],
-            *[topic_html(t, topic_cats.get(t["slug"]), topic_cross.get(t["slug"])) for t in topics],
+            *[insight_detail_html(ins, topic_titles, bundled=bundled) for ins in cross_insights],
+            *[topic_html(t, topic_cats.get(t["slug"]), topic_cross.get(t["slug"]), bundled=bundled) for t in topics],
             f'<section class="topic guide" id="guide">{guide_html(topics)}</section>',
             '<section class="docview" id="docview" aria-label="文書"><iframe title="文書"></iframe>'
             # 文書の待ちと失敗の札。文と押せるものはスクリプトが入れ替える
@@ -3481,7 +3575,7 @@ def render(topics: list[dict], root: Path, served: bool = False) -> str:
     # アプリとして入れる指定と、文書が開けなかったときに窓口へ様子を問い合わせる fetch と、サーバーに届かないときの
     # 代わりの画面を出す service worker は、窓口のときだけ許す
     csp = (f"default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; "
-           f"frame-src 'self' file:; script-src {hashes}; form-action {'https://docs.google.com' if form else chr(39) + 'none' + chr(39)}"
+           f"frame-src 'self' file:; base-uri 'none'; script-src {hashes}; form-action {'https://docs.google.com' if form else chr(39) + 'none' + chr(39)}"
            + ("; manifest-src 'self'; connect-src 'self'; worker-src 'self'" if served else ""))
     # ホーム画面のアイコン。画面の高さの数え方を変える apple-mobile-web-app-* の指定とは別物で、見た目の大きさには触れない
     # （apple-mobile-web-app-capable などを足したら、ホーム画面から開いたとき下に帯が出た・2026-10-22）

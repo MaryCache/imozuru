@@ -118,13 +118,22 @@ class ImoguiCliContractTest(unittest.TestCase):
         self.assertEqual(seen, IMOGUI_OPTIONS)
 
     def test_every_documented_command_line_uses_only_real_subcommands_and_options(self) -> None:
+        shelf_subs = ("init", "set", "remove", "tree")
+        shelf_opts = {s: help_options(IMOGUI_PY, "shelf", s) for s in shelf_subs}
         for doc in (IMOGUI_SKILL, IMOGUI_SCHEMA):
-            for sub, rest in re.findall(r"imogui\.py (\w+)([^\n`]*)", read(doc)):
+            matched = 0
+            for sub, rest in re.findall(r'imogui\.py"?\s+(\w+)([^\n`]*)', read(doc)):
+                matched += 1
                 self.assertIn(sub, SUBCOMMANDS, f"{doc.name}: 存在しないサブコマンド {sub}")
                 if sub == "shelf":
+                    m = re.match(r"\s+(init|set|remove|tree)\b(.*)", rest)
+                    if m:
+                        flags = set(re.findall(r"--[a-z][a-z-]*", m.group(2)))
+                        self.assertLessEqual(flags, shelf_opts[m.group(1)], f"{doc.name}: shelf {m.group(1)} に無いオプション")
                     continue
                 flags = set(re.findall(r"--[a-z][a-z-]*", rest))
                 self.assertLessEqual(flags, help_options(IMOGUI_PY, sub), f"{doc.name}: {sub} に無いオプション")
+            self.assertGreater(matched, 0, f"{doc.name} に imogui.py のコマンド例が無い")
 
     def test_skill_md_mentions_every_subcommand_and_the_strict_json_check(self) -> None:
         text = read(IMOGUI_SKILL)

@@ -387,7 +387,7 @@ def page(title: str, body: str, extra_head: str = "", scripts: tuple[str, ...] =
     import hashlib
     js = [*scripts, DETAILS_JS, PRINT_JS, FRAME_JS]
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in js)
-    csp = f"default-src 'none'; {CSP_FONTS}; script-src {hashes}"
+    csp = f"default-src 'none'; {CSP_FONTS}; script-src {hashes}; base-uri 'none'; form-action 'none'"
     tags = "".join(f"<script>{s}</script>" for s in js)
     return (f'<!doctype html>\n<html lang="ja"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'

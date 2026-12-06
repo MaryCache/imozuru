@@ -812,6 +812,81 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("decodeURIComponent(location.hash", dash.SIDE_JS)
         self.assertNotIn("decodeURIComponent(h.slice", dash.SIDE_JS)
 
+    def test_swarm_fixes_cli_token_cycle_bundle_md_and_headers(self):
+        import contextlib, io, sys, threading, urllib.request
+        from http.server import ThreadingHTTPServer
+
+        # 1) IMOZURU_SERVE_TOKEN に CRLF・セミコロン・非 ASCII・& は終了コード 2 で拒否（M-5）
+        for bad_tok in ("short", "a" * 16 + "\r\nX-Inj: 1", "a" * 16 + ";Path=/", "a" * 16 + "&x=1", "あ" * 16):
+            with patch.dict(os.environ, {"IMOZURU_SERVE_TOKEN": bad_tok}), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(dash.serve(self.root, [], 0), 2, bad_tok)
+
+        # 2) main() で research_dir 省略の --dump や値欠落オプションが IndexError で落ちない（M-6）
+        with patch.object(sys, "argv", ["dashboard.py", str(self.root), "--dump"]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dash.main(), 0)
+        for bad_argv in (
+            ["dashboard.py", "--runs"],
+            ["dashboard.py", "--out"],
+            ["dashboard.py", "--bundle"],
+            ["dashboard.py", str(self.root), "--serve", "99999"],
+        ):
+            with patch.object(sys, "argv", bad_argv), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(dash.main(), 2, bad_argv)
+        with patch.object(sys, "argv", ["dashboard.py", "--serve", "8765"]), \
+                patch.object(dash, "serve", return_value=0) as mock_serve, \
+                patch.object(Path, "expanduser", return_value=self.root):
+            self.assertEqual(dash.main(), 0)
+            self.assertEqual(mock_serve.call_args.args[2], 8765)
+
+        # 3) load_shelf の循環除去で閉路外の正常な子 A -> B の親が壊れない & schema_version != 1 は空（M-10, S-13）
+        (self.root / "shelf.json").write_text(json.dumps({
+            "schema_version": 1,
+            "categories": {
+                "a": {"name": "子A", "parent": "b", "summary": "", "topics": [], "insights": []},
+                "b": {"name": "親B", "parent": "c", "summary": "", "topics": [], "insights": []},
+                "c": {"name": "親C", "parent": "b", "summary": "", "topics": [], "insights": []},
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+        cats = dash.load_shelf(self.root)
+        self.assertEqual(cats["a"]["parent"], "b")
+        (self.root / "shelf.json").write_text(json.dumps({"schema_version": 99, "categories": {}}), encoding="utf-8")
+        self.assertEqual(dash.load_shelf(self.root), {})
+
+        # 4) write_bundle は生 .md を残しつつ .md.html も生成し、束の index.html からリンクする（M-9）
+        dest = self.root.parent / (self.root.name + "-md-bundle")
+        self.addCleanup(lambda: __import__("shutil").rmtree(dest, ignore_errors=True))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dash.write_bundle(dash.collect(self.root, []), self.root, dest), 0)
+        self.assertTrue((dest / "new-topic" / "map.md").is_file())
+        self.assertTrue((dest / "new-topic" / "map.md.html").is_file())
+        self.assertIn('data-doc="new-topic/map.md.html"', (dest / "index.html").read_text(encoding="utf-8"))
+
+        # 5) --serve レスポンスに X-Frame-Options と frame-ancestors が付く（S-1）
+        server = ThreadingHTTPServer(("127.0.0.1", 0), dash.make_handler(self.root, [], "kk"))
+        server.RequestHandlerClass.log_message = lambda *a: None
+        import threading
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/?k=kk") as resp:
+            self.assertEqual(resp.headers.get("X-Frame-Options"), "SAMEORIGIN")
+            self.assertIn("frame-ancestors 'self'", resp.headers.get("Content-Security-Policy", ""))
+
+        # 6) count_sources は隠しファイルを除外しサブディレクトリを含める（S-10）
+        sdir = self.root / "new-topic" / "sources"
+        (sdir / ".DS_Store").write_text("junk", encoding="utf-8")
+        (sdir / "sub").mkdir()
+        (sdir / "sub" / "nested.md").write_text("nested", encoding="utf-8")
+        self.assertEqual(dash.count_sources(sdir), dash.sources_snapshot(sdir)[0])
+
+        # 7) topic_info は不正型の JSON フィールド（round: true / hits: null / stopped: 123）で落ちない（S-12）
+        bad_t = self.root / "malformed-topic"
+        bad_t.mkdir()
+        (bad_t / "queries.jsonl").write_text('{"round": true, "hits": null}\n', encoding="utf-8")
+        (bad_t / "digest.json").write_text('{"stopped": 123, "claims": [{"claim": 1, "status": null}]}', encoding="utf-8")
+        info_bad = dash.topic_info(bad_t, [])
+        self.assertIsNone(info_bad["rounds"])
+        self.assertEqual(info_bad["hits"], 0)
+
 
 class PrintExpansionTests(unittest.TestCase):
     """印刷の展開: 洞察レポートの注の引用（ol.notes>li>details）も開く。私用の調査パスはコードに残さない。"""

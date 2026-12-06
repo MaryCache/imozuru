@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
+.pytest_cache/
+*.tsuzuri/
 assets/brand/logo/raw/

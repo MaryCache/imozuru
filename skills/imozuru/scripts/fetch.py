@@ -159,7 +159,7 @@ class _Redirect308(urllib.request.HTTPRedirectHandler):
         problem = url_problem(newurl)
         if problem:
             raise UnsafeURL(f"転送先 {newurl}: {problem}")
-        return super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, newurl)
+        return super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, ascii_url(newurl))
 
 
 # 宛先が残っているときに1つの宛先を待つ上限（秒）。IPv6 の経路が無い PC では、IPv6 の宛先ごとに
@@ -207,7 +207,7 @@ def _pinned_connection(host: str, port: int, timeout, source_address):
     if os.environ.get("IMOZURU_ALLOW_PRIVATE") != "1":
         for addr in addrs:
             for ip in _addresses_inside(ipaddress.ip_address(addr.split("%", 1)[0])):
-                if not ip.is_global:
+                if not (ip.is_global and not (ip.is_multicast or ip.is_unspecified or ip.is_reserved)):
                     raise UnsafeURL(f"つなぐ直前に引いた先が手元や内側の宛先（{ip}）だった")
     err = None
     full = _real_timeout(timeout)
@@ -339,7 +339,7 @@ def url_problem(url: str) -> str | None:
         return f"ホストを引けない（{e}）"
     for addr in addrs:
         for ip in _addresses_inside(ipaddress.ip_address(addr.split("%", 1)[0])):  # IPv6 の %eth0 を外す
-            if not ip.is_global:
+            if not (ip.is_global and not (ip.is_multicast or ip.is_unspecified or ip.is_reserved)):
                 return (f"手元や内側の宛先（{ip}）には取りに行かない"
                         "（VPN などで外の名前も内側に引ける環境なら IMOZURU_ALLOW_PRIVATE=1 で外せる）")
     return None
@@ -1672,7 +1672,7 @@ def _oa_candidates_from_europepmc(
             continue
         if not discovered_doi and item_doi:
             discovered_doi = item_doi
-        if item.get("isOpenAccess") == "Y" and item_pmcid:
+        if item.get("isOpenAccess") == "Y" and re.fullmatch(r"PMC\d+", item_pmcid):
             if not skip_jats_pmcid or item_pmcid != skip_jats_pmcid.upper():
                 candidates.append(("jats", EUROPE_PMC_XML.format(item_pmcid), "oa-europepmc-xml"))
         ft_list = ((item.get("fullTextUrlList") or {}).get("fullTextUrl")) or []

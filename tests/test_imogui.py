@@ -1425,8 +1425,8 @@ class PackagingTests(unittest.TestCase):
             outside.write_text("secret\n", encoding="utf-8")
             try:
                 (topic / "sources" / "escape.md").symlink_to(outside)
-            except OSError:
-                pass
+            except OSError as e:
+                self.skipTest(f"symlink 不可: {e}")
             snap1 = imogui.sources_snapshot(topic / "sources")
             self.assertRegex(snap1, r"^v1:2:[0-9a-f]{16}$")
 
@@ -1525,20 +1525,33 @@ class PackagingTests(unittest.TestCase):
             # 3 系統ではなく 2 系統にまとまる（F1 と F3 が同一系統になる）
             self.assertEqual(res_dup["stats"]["origins"], 2)
 
+            # 6b) 先頭事実 F1 の origin が「不明」でも、後続の F2・F3 が同一複製ファイルなら独立系統に水増しせず 1 系統へ統合される（M-8）
+            dup2 = copy.deepcopy(data)
+            dup2["facts"][0]["origin"] = "不明"
+            dup2["facts"][2]["origin"] = "https://mirror.example.net/copy"
+            dup2["facts"][2]["quote"] = {"topic": "topic-b", "file": "dup-a.md", "line": 2,
+                                         "text": "装置Xは電源を入れてから約30秒で安定する。"}
+            (ins_dir / "synthesis.json").write_text(json.dumps(dup2, ensure_ascii=False), encoding="utf-8")
+            rc, out, _ = Cli.run("check", str(ins_dir), "--research-dir", str(research), "--json")
+            res_dup2 = json.loads(out)
+            self.assertEqual(rc, 1)  # 独立系統が 1 に縮み、検査 3 の confirmed 要件をすり抜けない
+            self.assertEqual(res_dup2["stats"]["origins"], 1)
+            self.assertTrue(any("同一内容の原文ファイル" in w for w in res_dup2["warnings"]))
+
             # 7) symlink トピックは拒否
             outside = Path(tmp) / "outside-topic"
             (outside / "sources").mkdir(parents=True)
             (outside / "sources" / "x.md").write_text("secret\n", encoding="utf-8")
             try:
                 (research / "sym-topic").symlink_to(outside, target_is_directory=True)
-                sym = copy.deepcopy(data)
-                sym["topics"] = ["topic-a", "sym-topic"]
-                (ins_dir / "synthesis.json").write_text(json.dumps(sym, ensure_ascii=False), encoding="utf-8")
-                rc, out, _ = Cli.run("check", str(ins_dir), "--research-dir", str(research), "--json")
-                self.assertEqual(rc, 1)
-                self.assertIn("symlink", out)
-            except OSError:
-                pass
+            except OSError as e:
+                self.skipTest(f"symlink 不可: {e}")
+            sym = copy.deepcopy(data)
+            sym["topics"] = ["topic-a", "sym-topic"]
+            (ins_dir / "synthesis.json").write_text(json.dumps(sym, ensure_ascii=False), encoding="utf-8")
+            rc, out, _ = Cli.run("check", str(ins_dir), "--research-dir", str(research), "--json")
+            self.assertEqual(rc, 1)
+            self.assertIn("symlink", out)
 
     def test_shelf_hierarchy_and_catalog_reuse_and_stale(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1609,6 +1622,30 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertIn("missing-ancestor", err)
 
+            # 予約語 none / null はカテゴリ ID として拒否する（S-13）
+            for reserved in ("none", "null", "insights"):
+                rc, _, _ = Cli.run("shelf", "set", str(research), reserved, "--name", "予約語テスト")
+                self.assertEqual(rc, 2)
+
+            # <title> が base64 favicon より前に出力され、8 KiB 超の巨大 head でもメタが読める（M-7）
+            built_html = (ins_dir / "insight.html").read_text(encoding="utf-8")
+            title_pos = built_html.find("<title>")
+            icon_pos = built_html.find('rel="icon"')
+            self.assertGreater(title_pos, 0)
+            if icon_pos > 0:
+                self.assertLess(title_pos, icon_pos)
+            big_meta_html = research / "big-meta.html"
+            pad = "a" * 9000
+            big_meta_html.write_text(
+                f'<!doctype html><html><head><!-- {pad} -->'
+                f'<meta name="imogui-sources-snapshot" content="v2:2:2:0123456789abcdef">'
+                f'<meta name="imogui-topics" content="t-illust,t-logo"></head><body></body></html>',
+                encoding="utf-8",
+            )
+            snap_big, topics_big = imogui._insight_meta_from_html(big_meta_html)
+            self.assertEqual(snap_big, "v2:2:2:0123456789abcdef")
+            self.assertEqual(topics_big, ["t-illust", "t-logo"])
+
             # sources/ が外向き symlink のトピックでは sources_snapshot が拒否し、catalog も安全に扱う
             outside = Path(tmp) / "outside-src"
             outside.mkdir()
@@ -1617,28 +1654,34 @@ class PackagingTests(unittest.TestCase):
             sym_t.mkdir()
             try:
                 (sym_t / "sources").symlink_to(outside, target_is_directory=True)
-                self.assertEqual(imogui.sources_snapshot(sym_t / "sources"), "")
-                (sym_t / "insight.html").write_text(
-                    '<!doctype html><html><head><meta name="imogui-sources-snapshot" content="v1:1:0000000000000000"><title>S</title></head><body></body></html>',
-                    encoding="utf-8",
-                )
-                # shelf.json を元に戻して catalog が symlink の sources/ を辿らず安全に完了することを確認
-                broken["categories"]["creative"]["parent"] = None
-                (research / "shelf.json").write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
-                rc, out, err = Cli.run("catalog", str(research), "--json")
-                self.assertEqual(rc, 0, out + err)
-                sym_entry = next(i for i in json.loads(out)["insights"] if i["slug"] == "t-sym-src")
-                self.assertTrue(sym_entry["stale"])
-            except OSError:
-                pass
+            except OSError as e:
+                self.skipTest(f"symlink 不可: {e}")
+            self.assertEqual(imogui.sources_snapshot(sym_t / "sources"), "")
+            # _output_path はトピック内 symlink でも拒否する（S-6）
+            (sym_t / "real.txt").write_text("x", encoding="utf-8")
+            (sym_t / "insight.md").symlink_to(sym_t / "real.txt")
+            with self.assertRaises(imogui.CliError):
+                imogui._output_path(imogui.real(sym_t), "insight.md")
+            (sym_t / "insight.md").unlink()
+            (sym_t / "insight.html").write_text(
+                '<!doctype html><html><head><meta name="imogui-sources-snapshot" content="v1:1:0000000000000000"><title>S</title></head><body></body></html>',
+                encoding="utf-8",
+            )
+            # shelf.json を元に戻して catalog が symlink の sources/ を辿らず安全に完了することを確認
+            broken["categories"]["creative"]["parent"] = None
+            (research / "shelf.json").write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+            rc, out, err = Cli.run("catalog", str(research), "--json")
+            self.assertEqual(rc, 0, out + err)
+            sym_entry = next(i for i in json.loads(out)["insights"] if i["slug"] == "t-sym-src")
+            self.assertTrue(sym_entry["stale"])
 
-    def test_no_personal_names_or_private_paths(self):
-        banned = ["ca" + "che08", "かし" + "ぇ", "モ" + "ネ", "." + "claude", "/home/"]
+    def test_no_private_user_paths_in_public_files(self):
+        # 公開配布物に個人のホームパスが紛れ込んでいないことを汎用パターンで検証する（M-2）
+        private_re = re.compile(r"(?:/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/|C:\\\\Users\\\\[A-Za-z0-9._-]+\\\\)")
         docs = [ROOT / "skills/imogui/SKILL.md", *sorted((ROOT / "skills/imogui/references").glob("*.md"))]
         for path in (SCRIPT, ROOT / "skills/imogui/LICENSE", *docs):
             text = path.read_text(encoding="utf-8")
-            for word in banned:
-                self.assertNotIn(word, text, f"{path.name}: {word}")
+            self.assertIsNone(private_re.search(text), f"{path.name}: 私用絶対パスが残存")
 
 
 if __name__ == "__main__":

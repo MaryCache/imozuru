@@ -67,7 +67,7 @@ SCHEMA_VERSION = 1
 SHELF_VERSION = 1
 SHELF_FILENAME = "shelf.json"
 INSIGHTS_DIRNAME = "insights"
-RESERVED_SLUGS = frozenset({INSIGHTS_DIRNAME})
+RESERVED_SLUGS = frozenset({INSIGHTS_DIRNAME, "none", "null"})
 SLUG_RE = re.compile(r"^[\w-]{1,120}$")
 SNAPSHOT_META_RE = re.compile(
     r'<meta\s+name="imogui-sources-snapshot"\s+content="(v1:\d+:[0-9a-f]{16}|v2:\d+:\d+:[0-9a-f]{16})"\s*/?>'
@@ -880,10 +880,12 @@ class Analysis:
             if f.get("url") is not None and not link_url(f.get("url")):
                 self.err(1, where, "url は http(s) のリンクである必要がある")
             self.verified[fid] = self._verify_fact(fid, f.get("quote"))
-        # 横断モードでは、複数トピック（別のファイルパス）に同じ原文ファイルが複製されていても独立系統に水増ししない
+        # 横断モードでは、複数トピック（別のファイルパス）に同じ原文ファイルが複製されていても独立系統に水増ししない。
+        # 先頭事実が UNKNOWN でも後続の非 UNKNOWN を代表 origin に採用し、重複ファイルの独立カウント抜けを防ぐ
         if self.cross_topic:
-            by_hash: dict[str, tuple[str, Path, str]] = {}
-            for fid in sorted(self._fact_files, key=lambda x: int(x[1:])):
+            ordered_fids = sorted(self._fact_files, key=lambda x: int(x[1:]))
+            rep_by_hash: dict[str, tuple[str, Path, str]] = {}
+            for fid in ordered_fids:
                 path = self._fact_files[fid]
                 if path not in self._file_hashes:
                     try:
@@ -892,15 +894,20 @@ class Analysis:
                         continue
                 h = self._file_hashes[path]
                 cur_orig = self.origins.get(fid, UNKNOWN)
-                if h in by_hash:
-                    first_fid, first_path, first_orig = by_hash[h]
-                    # 同一ファイル内の複数引用（サーベイ論文から別々の一次出典を引く等）は正当なため、別ファイル複製だけ統合する
-                    if path != first_path and cur_orig != first_orig and first_orig != UNKNOWN:
-                        self.origins[fid] = first_orig
-                        self.warn(3, f"facts[{fid}]",
-                                  f"別トピックの {first_fid} と同一内容の原文ファイルだが origin が異なるため同じ出典系統として数えた")
-                else:
-                    by_hash[h] = (fid, path, cur_orig)
+                if h not in rep_by_hash or (rep_by_hash[h][2] == UNKNOWN and cur_orig != UNKNOWN):
+                    rep_by_hash[h] = (fid, path, cur_orig)
+            for fid in ordered_fids:
+                path = self._fact_files[fid]
+                h = self._file_hashes.get(path)
+                if not h or h not in rep_by_hash:
+                    continue
+                first_fid, first_path, first_orig = rep_by_hash[h]
+                cur_orig = self.origins.get(fid, UNKNOWN)
+                # 同一ファイル内の複数引用（サーベイ論文から別々の一次出典を引く等）は正当なため、別ファイル複製だけ統合する
+                if path != first_path and cur_orig != first_orig and first_orig != UNKNOWN:
+                    self.origins[fid] = first_orig
+                    self.warn(3, f"facts[{fid}]",
+                              f"別トピックの {first_fid} と同一内容の原文ファイルだが origin が異なるため同じ出典系統として数えた")
 
     def _verify_fact(self, fid: str, q) -> bool:
         where = f"facts[{fid}].quote"
@@ -1481,6 +1488,7 @@ h1,h2,h3,h4{break-after:avoid}
 a{color:inherit;text-decoration:none}
 .hit{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 """
 
 # 注への移動で、閉じている注の <details> を開く。印刷の間は注の <details> だけを開き（付録と原文前後は長いため閉じたまま）、
@@ -1669,8 +1677,9 @@ def render_html(a: Analysis) -> str:
     head = (f'<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             f'<meta http-equiv="Content-Security-Policy" content="{CSP_BASE}; script-src {digest}">'
             f'<meta name="format-detection" content="telephone=no">{snap_meta}{topics_meta}{cat_meta}'
+            f"<title>{_esc(d['title'])}</title>"
             + (f'<link rel="icon" type="image/png" href="{icon}">' if icon else "")
-            + f"<title>{_esc(d['title'])}</title>{FONT_LINK}<style>{_css()}</style>")
+            + f"{FONT_LINK}<style>{_css()}</style>")
     return f'<!doctype html>\n<html lang="ja"><head>{head}</head>\n<body><main>\n' + "\n".join(body) + f"\n</main><script>{PAGE_SCRIPT}</script></body></html>\n"
 
 
@@ -1720,7 +1729,7 @@ def _validate_shelf(data: dict) -> dict:
         raise CliError(f"{SHELF_FILENAME} の categories はオブジェクトである必要がある")
     cleaned: dict[str, dict] = {}
     for cid, entry in cats.items():
-        if not valid_slug(cid):
+        if not valid_slug(cid) or cid in RESERVED_SLUGS:
             raise CliError(f"{SHELF_FILENAME}: カテゴリ ID が使えない: {cid!r}")
         if not isinstance(entry, dict) or not is_text(entry.get("name")) or unsafe_text(entry["name"]):
             raise CliError(f"{SHELF_FILENAME}: categories[{cid}].name が不正")
@@ -1782,10 +1791,13 @@ def _insight_meta_from_html(path: Path) -> tuple[str | None, list[str]]:
     if os.path.islink(path) or not path.is_file():
         return None, []
     try:
+        # 日本語 slug 50 件やアイコンを含んでもメタタグが切れないよう上限 64 KiB まで読み、</head> または <style> で切る
         with io.FileIO(path, "rb") as f:
-            head = f.read(8192).decode("utf-8", errors="replace")
+            raw = f.read(65536).decode("utf-8", errors="replace")
     except OSError:
         return None, []
+    cut = raw.lower().find("<style")
+    head = raw[:cut] if cut >= 0 else raw.split("</head>", 1)[0]
     sm = SNAPSHOT_META_RE.search(head)
     tm = TOPICS_META_RE.search(head)
     topics = [t for t in (tm.group(1).split(",") if tm and tm.group(1) else []) if valid_slug(t)]
@@ -1946,6 +1958,8 @@ def _paths(args, sources: bool) -> tuple[Path, Path, Path | None]:
 
 def _output_path(topic_real: Path, name: str) -> Path:
     target = topic_real / name
+    if os.path.islink(target):
+        raise CliError(f"{name} の書き出し先が symlink のため使えない")
     resolved = real(target)
     if resolved.parent != topic_real or resolved.is_dir():
         raise CliError(f"{name} の書き出し先が使えない（外向き symlink かディレクトリ）")
@@ -2095,7 +2109,7 @@ def cmd_shelf(args) -> int:
 
     if sub == "set":
         cid = args.category_id
-        if not valid_slug(cid):
+        if not valid_slug(cid) or cid in RESERVED_SLUGS:
             raise CliError(f"カテゴリ ID が使えない: {cid!r}")
         shelf = load_shelf(research_real, required=False)
         cats = shelf["categories"]

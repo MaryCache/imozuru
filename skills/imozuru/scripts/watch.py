@@ -34,6 +34,7 @@ import os
 import re
 import socket
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -69,6 +70,52 @@ def resolve(host: str) -> list[str]:
     return list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, None)))
 
 
+# ホスト名のラベル（RFC 1123）。英数字で始まり終わり、間にハイフンを許す
+_LDH_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+# 「host:port」の port 部分が ASCII の数字だけ（空も可）のとき一致する。IPv6 の「[::1]:80」にも使う
+_PORT_TEXT = re.compile(r"(?:\[[^\]]*\]|[^:\[\]]*)(?::[0-9]*)?")
+
+
+def _ascii_host(host: str) -> str:
+    """ホスト名を ASCII にする。非 ASCII は IDNA（Punycode）へ変換し、IP 以外は LDH を確認する。"""
+    if not host or any(ord(c) < 0x20 or ord(c) == 0x7F for c in host):
+        raise ValueError("ホスト名が空か、制御文字を含む")
+    if host.isascii():
+        ascii_host = host
+    else:
+        try:
+            ascii_host = host.encode("idna").decode("ascii")
+        except UnicodeError as e:
+            raise ValueError(f"ホスト名を IDNA に直せない（{e}）") from e
+    try:
+        ipaddress.ip_address(ascii_host)
+    except ValueError:
+        labels = ascii_host.split(".")
+        if len(labels) > 1 and labels[-1] == "":
+            labels.pop()
+        if not all(_LDH_LABEL.fullmatch(label) for label in labels):
+            raise ValueError("ホスト名のラベルが LDH（英数字とハイフン）でない") from None
+    return ascii_host
+
+
+def ascii_url(url: str) -> str:
+    """パス・クエリの非 ASCII を % 符号化し、国際化ドメイン名を Punycode に変換する。"""
+    p = urllib.parse.urlsplit(url)
+    path = urllib.parse.quote(p.path, safe="/%:@!$&'()*+,;=~")
+    query = urllib.parse.quote(p.query, safe="=&%/:+?@!$'()*,;~")
+    netloc = p.netloc
+    host = p.hostname
+    if host and not host.isascii() and "@" not in netloc and "%" not in netloc:
+        port = p.port
+        netloc = _ascii_host(host) + (f":{port}" if port is not None else "")
+    return urllib.parse.urlunsplit((p.scheme, netloc, path, query, p.fragment))
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """一般のインターネット宛先か。マルチキャスト・未指定・予約済みも拒否する。"""
+    return ip.is_global and not (ip.is_multicast or ip.is_unspecified or ip.is_reserved)
+
+
 def url_problem(url: str) -> str | None:
     """取りに行ってはいけない URL なら理由を、よければ None を返す。
 
@@ -88,6 +135,10 @@ def url_problem(url: str) -> str | None:
     try:
         p = urllib.parse.urlsplit(url)
         host = p.hostname
+        if p.port is not None and p.port > 65535:
+            raise ValueError("ポートが範囲外")
+        if not _PORT_TEXT.fullmatch(p.netloc.rpartition("@")[2]):
+            raise ValueError("ポートが ASCII の数字でない")
     except ValueError:
         return "URL の形が壊れている"
     if p.scheme.lower() not in {"http", "https"}:
@@ -96,6 +147,10 @@ def url_problem(url: str) -> str | None:
         return "URL にホストが無い"
     if "@" in p.netloc or "%" in p.netloc:
         return "URL のホストに「@」か「%」が入っている"
+    try:
+        host = _ascii_host(host)
+    except ValueError:
+        return "URL の形が壊れている"
     if os.environ.get("IMOZURU_ALLOW_PRIVATE") == "1":
         return None
     try:
@@ -104,7 +159,7 @@ def url_problem(url: str) -> str | None:
         return f"ホストを引けない（{e}）"
     for addr in addrs:
         for ip in _addresses_inside(ipaddress.ip_address(addr.split("%", 1)[0])):  # IPv6 の %eth0 を外す
-            if not ip.is_global:
+            if not _is_public_ip(ip):
                 return (f"手元や内側の宛先（{ip}）には取りに行かない"
                         "（VPN などで外の名前も内側に引ける環境なら IMOZURU_ALLOW_PRIVATE=1 で外せる）")
     return None
@@ -142,7 +197,7 @@ class _Redirect308(urllib.request.HTTPRedirectHandler):
         problem = url_problem(newurl)
         if problem:
             raise UnsafeURL(f"転送先 {newurl}: {problem}")
-        return super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, newurl)
+        return super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, ascii_url(newurl))
 
 
 # 宛先が残っているときに1つの宛先を待つ上限（秒）。IPv6 の経路が無い PC では、IPv6 の宛先ごとに
@@ -190,7 +245,7 @@ def _pinned_connection(host: str, port: int, timeout, source_address):
     if os.environ.get("IMOZURU_ALLOW_PRIVATE") != "1":
         for addr in addrs:
             for ip in _addresses_inside(ipaddress.ip_address(addr.split("%", 1)[0])):
-                if not ip.is_global:
+                if not _is_public_ip(ip):
                     raise UnsafeURL(f"つなぐ直前に引いた先が手元や内側の宛先（{ip}）だった")
     err = None
     full = _real_timeout(timeout)
@@ -265,7 +320,7 @@ def fetch_final(url: str) -> tuple[bytes, str, str]:
     problem = url_problem(url)
     if problem:
         raise UnsafeURL(problem)
-    req = urllib.request.Request(url, headers=UA)
+    req = urllib.request.Request(ascii_url(url), headers=UA)
     with _OPENER.open(req, timeout=60) as res:
         body = res.read(MAX_BYTES + 1)
         if len(body) > MAX_BYTES:
@@ -401,21 +456,44 @@ def _refuse_doctype(*_):
     raise _Doctype
 
 
+MAX_XML_ELEMENTS = 100_000
+MAX_XML_DEPTH = 64
+
+
+class _XmlLimit(Exception):
+    pass
+
+
 def reject_doctype(feed_bytes: bytes) -> None:
-    """DOCTYPE か ENTITY の宣言があれば ValueError にする。宣言を見つけた時点で読むのを止める。
+    """DOCTYPE・ENTITY の宣言、または過大な要素数・ネスト深さがあれば ValueError にする。
 
     前は根の要素より前を正規表現で探していたが、2つの道で素通りした（2026-10-20 のレビュー）。
     「<!-- <rss -->」のコメントを前に置くとそこを根と取り違え、UTF-16 で書くとバイトの並びが合わない。
     expat 自身に読ませて宣言の場所で止めれば、コメントも文字コードも expat が正しく扱う。
     ElementTree は中で使う expat の手綱を外に出さないので、同じ本体を先に expat だけで読む。
     """
+    state = {"count": 0, "depth": 0}
+
+    def on_start(_name, _attrs):
+        state["count"] += 1
+        state["depth"] += 1
+        if state["count"] > MAX_XML_ELEMENTS or state["depth"] > MAX_XML_DEPTH:
+            raise _XmlLimit
+
+    def on_end(_name):
+        state["depth"] -= 1
+
     parser = expat.ParserCreate()
     parser.StartDoctypeDeclHandler = _refuse_doctype
     parser.EntityDeclHandler = _refuse_doctype
+    parser.StartElementHandler = on_start
+    parser.EndElementHandler = on_end
     try:
         parser.Parse(feed_bytes, True)
     except _Doctype:
         raise ValueError("DOCTYPE か ENTITY を含むフィードは読まない") from None
+    except _XmlLimit:
+        raise ValueError("要素数または入れ子が上限を超えるフィードは読まない") from None
     except expat.ExpatError:
         pass  # 壊れた XML は、このあとの ET.fromstring が同じく ParseError にする
 
@@ -467,10 +545,17 @@ def load_watch(topic: Path) -> list[list[str]]:
 
 
 def atomic_write(path: Path, text: str) -> None:
-    """一時ファイルに書いてから置き換える。途中で止まっても前のファイルが壊れずに残る。"""
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    """排他作成した一時ファイルへ書いてから置き換える。固定名の symlink 追従や途中破損を防ぐ。"""
+    if path.is_symlink():
+        raise ValueError(f"シンボリックリンクには書き込まない: {path}")
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def cmd_add(topic: Path, url: str, name: str | None) -> int:
@@ -506,6 +591,9 @@ def cmd_add(topic: Path, url: str, name: str | None) -> int:
     label = clean(label)
     topic.mkdir(parents=True, exist_ok=True)
     p = topic / "watch.tsv"
+    if p.is_symlink():
+        print(f"足せなかった: watch.tsv がシンボリックリンクのため書き込まない: {p}", file=sys.stderr)
+        return 1
     if not p.exists():
         p.write_text("# 種類\t名前\tフィード\t元の URL\n", encoding="utf-8")
     with p.open("a", encoding="utf-8") as f:

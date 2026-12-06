@@ -758,10 +758,6 @@ class TestConnectOrder(unittest.TestCase):
                 dial.assert_not_called()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OcrLanguageTests(unittest.TestCase):
     """#11: OCR が eng 固定で、日本語のスキャン PDF が意味のない英字の列のまま保存されうる。"""
 
@@ -865,3 +861,7 @@ class OcrLanguageTests(unittest.TestCase):
             with patch.object(sys, "argv", ["fetch.py", tmp, "scan", "https://example.test/scan.pdf"]):
                 self.assertEqual(fetch.main(), 1)
         self.assertIn("確信度が低い", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

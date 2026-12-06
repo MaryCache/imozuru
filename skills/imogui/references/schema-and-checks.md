@@ -14,7 +14,14 @@
 | `check` | `imogui.py check <topic_dir> [--synthesis PATH] [--sources DIR \| --research-dir DIR] [--strict] [--json]` | 検査だけを行い、何も書かない |
 | `build` | `imogui.py build <topic_dir> [--synthesis PATH] [--sources DIR \| --research-dir DIR] [--strict] [--json]` | 検査に通れば `insight.md` と `insight.html` を `topic_dir` に書く |
 | `catalog` | `imogui.py catalog <research_dir> [--json]` | 既存の洞察（`insights/*` と各トピック直下）・階層カテゴリ・未分類トピック・原文更新の有無を一覧する（着手前の使い回し確認用） |
-| `shelf` | `imogui.py shelf init\|set\|remove\|tree <research_dir> ...` | 論理階層カテゴリ棚（`<research_dir>/shelf.json`）を作成する・親カテゴリを付け替える・トピックや洞察を紐づける・木構造を表示する（循環参照は拒否） |
+| `shelf` | `imogui.py shelf init\|set\|remove\|tree <research_dir> ...` | 論理階層カテゴリ棚（`<research_dir>/shelf.json`）を作成する・親カテゴリを付け替える・トピックや洞察を紐づける・木構造を表示する（循環参照・予約語 `insights`/`none`/`null` は拒否） |
+
+`shelf` サブコマンドの書式は次の4つである。
+
+- `imogui.py shelf init <research_dir> [--force]` — 空の `shelf.json` を作成する
+- `imogui.py shelf set <research_dir> <category_id> [--name NAME] [--parent PARENT] [--summary TEXT] [--add-topic SLUG ...] [--remove-topic SLUG ...] [--add-insight SLUG ...] [--remove-insight SLUG ...]` — カテゴリの作成・更新（`--parent none` または `""` で親を外す）
+- `imogui.py shelf remove <research_dir> <category_id>` — 子カテゴリの無いカテゴリを削除する
+- `imogui.py shelf tree <research_dir> [--json]` — 階層と未分類トピックの一覧を出す
 
 | オプション | 対象 | 意味 |
 |---|---|---|
