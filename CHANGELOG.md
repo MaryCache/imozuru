@@ -14,6 +14,10 @@ imozuruのバージョンごとの変更を記録します。
 
 - `skills/imozuru/LICENSE` に MIT License を同梱し、`SKILL.md` の frontmatter に `license: MIT` を追加しました。APM や手動で `skills/imozuru/` だけをコピーしたときも、ライセンス文が一緒に配布されるようにします。
 
+### 修正
+
+- `references/output-formats.md` の extracts.json の形に、`scripts/report.py` が受け付けてページに表示する `context_note` を書き足しました。これまでは形の説明に無く、使われないままになっていました。
+
 ## [2.3.3] - 2026-11-26
 
 ### 変更
