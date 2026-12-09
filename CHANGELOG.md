@@ -14,6 +14,10 @@ imozuruのバージョンごとの変更を記録します。
 
 - `skills/imozuru/LICENSE` に MIT License を同梱し、`SKILL.md` の frontmatter に `license: MIT` を追加しました。APM や手動で `skills/imozuru/` だけをコピーしたときも、ライセンス文が一緒に配布されるようにします。
 
+### 変更
+
+- `skills/imozuru/SKILL.md` の frontmatter `description` で、依頼の言い回しを18個並べていた部分を、使う場面の分類2行（分野を掘る／原文を集める／新着を並べる）にまとめました。`description` はスキル一覧として毎回の会話に載るため、似た言い回しの列挙を減らしています。使わない場面の行と `/imozuru`・`/imozuru watch` は残しています。
+
 ## [2.3.3] - 2026-11-26
 
 ### 変更
