@@ -52,9 +52,11 @@ SEEN_LIMIT = 500
 # フィードやページの大きさの上限。ふつうのフィードは数百 KB に収まる。
 MAX_BYTES = 5_000_000
 
-# ここから UnsafeURL・resolve・url_problem・_Redirect308・_pinned_connection と接続の差し替えまでは fetch.py と同じもの。
-# -I で動かすとスクリプトの置き場が import の道に入らない（3.11 から -I は -P を含む）ので、写して持つ。
-# 直すときは両方を直す。
+# 宛先の検査（url_problem の本体・IP の判定・ホスト名の ASCII 化）は _core.py に集めてある。
+# -I で動かすとスクリプトのフォルダが import の道に入らないため、自分で追加する（3.11 から -I は -P を含む）。
+# resolve・_dial・UnsafeURL・_Redirect308・_pinned_connection と接続の差し替えは fetch.py と同じ形で、直すときは両方を直す。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _core  # noqa: E402
 
 
 class UnsafeURL(Exception):
@@ -70,120 +72,34 @@ def resolve(host: str) -> list[str]:
     return list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, None)))
 
 
-# ホスト名のラベル（RFC 1123）。英数字で始まり終わり、間にハイフンを許す
-_LDH_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-# 「host:port」の port 部分が ASCII の数字だけ（空も可）のとき一致する。IPv6 の「[::1]:80」にも使う
-_PORT_TEXT = re.compile(r"(?:\[[^\]]*\]|[^:\[\]]*)(?::[0-9]*)?")
-
-
 def _ascii_host(host: str) -> str:
-    """ホスト名を ASCII にする。非 ASCII は IDNA（Punycode）へ変換し、IP 以外は LDH を確認する。"""
-    if not host or any(ord(c) < 0x20 or ord(c) == 0x7F for c in host):
-        raise ValueError("ホスト名が空か、制御文字を含む")
-    if host.isascii():
-        ascii_host = host
-    else:
-        try:
-            ascii_host = host.encode("idna").decode("ascii")
-        except UnicodeError as e:
-            raise ValueError(f"ホスト名を IDNA に直せない（{e}）") from e
-    try:
-        ipaddress.ip_address(ascii_host)
-    except ValueError:
-        labels = ascii_host.split(".")
-        if len(labels) > 1 and labels[-1] == "":
-            labels.pop()
-        if not all(_LDH_LABEL.fullmatch(label) for label in labels):
-            raise ValueError("ホスト名のラベルが LDH（英数字とハイフン）でない") from None
-    return ascii_host
+    """ホスト名を ASCII（IDNA）にして LDH を確認する（_core.ascii_host）。"""
+    return _core.ascii_host(host)
 
 
 def ascii_url(url: str) -> str:
-    """パス・クエリの非 ASCII を % 符号化し、国際化ドメイン名を Punycode に変換する。"""
-    p = urllib.parse.urlsplit(url)
-    path = urllib.parse.quote(p.path, safe="/%:@!$&'()*+,;=~")
-    query = urllib.parse.quote(p.query, safe="=&%/:+?@!$'()*,;~")
-    netloc = p.netloc
-    host = p.hostname
-    if host and not host.isascii() and "@" not in netloc and "%" not in netloc:
-        port = p.port
-        netloc = _ascii_host(host) + (f":{port}" if port is not None else "")
-    return urllib.parse.urlunsplit((p.scheme, netloc, path, query, p.fragment))
+    """パス・クエリを % で符号化し、国際化ドメイン名を Punycode にする（_core.ascii_url）。"""
+    return _core.ascii_url(url)
 
 
 def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """一般のインターネット宛先か。マルチキャスト・未指定・予約済みも拒否する。"""
-    return ip.is_global and not (ip.is_multicast or ip.is_unspecified or ip.is_reserved)
+    """一般のインターネット宛先か。マルチキャスト・未指定・予約済みも拒否する（_core.is_public_ip）。"""
+    return _core.is_public_ip(ip)
 
 
 def url_problem(url: str) -> str | None:
-    """取りに行ってはいけない URL なら理由を、よければ None を返す。
+    """取りに行ってはいけない URL なら理由を、よければ None を返す。判定の本体は _core.check_url_safety。
 
-    URL も転送の先も、検索結果のページを書いた他人が決める。127.0.0.1 や社内の宛先を書かれると、
-    手元で動いているサービス（開発用のサーバー・ローカルの AI・ブラウザのデバッグ口）の中身を
-    sources/ に写してしまう（2026-10-20 のレビュー）。名前を引いた先が全部インターネット上の
-    宛先のときだけ通す。10進や16進で書いた IP も、名前を引けば 127.0.0.1 などになるので同じく止まる。
-    名前を引いてから接続するまでの間に引き先を変える手（DNS rebinding）は、_pinned_connection が
-    つなぐ直前に引き直して確かめた IP へじかにつなぐことで防ぐ。
-    プロキシを通すときは名前をプロキシが引くので、この固定では DNS rebinding を防げない。
-
-    ホストの部分に「@」か「%」があれば断る。urlsplit は「x@a.example」の a.example を見るが、
-    urllib は x@a.example をそのまま引き、「%61」は urllib だけが a に戻す。検査とつなぐ先がずれる。
-    VPN などで外の名前まで内側の宛先に引ける環境では、環境変数 IMOZURU_ALLOW_PRIVATE=1 で
-    宛先の検査だけを外せる（http(s) の検査は残る）。
+    名前を引く resolve はここに残す。テストが watch.resolve を差し替えて、DNS を使わずに検査できるため。
+    IMOZURU_ALLOW_PRIVATE=1 は宛先の検査を外し、IMOZURU_ALLOW_FAKE_IP=1 は名前を引いた先が
+    198.18.0.0/15（Fake-IP）のときだけ通す。
     """
-    try:
-        p = urllib.parse.urlsplit(url)
-        host = p.hostname
-        if p.port is not None and p.port > 65535:
-            raise ValueError("ポートが範囲外")
-        if not _PORT_TEXT.fullmatch(p.netloc.rpartition("@")[2]):
-            raise ValueError("ポートが ASCII の数字でない")
-    except ValueError:
-        return "URL の形が壊れている"
-    if p.scheme.lower() not in {"http", "https"}:
-        return "http(s) の URL だけを取りに行く"
-    if not host:
-        return "URL にホストが無い"
-    if "@" in p.netloc or "%" in p.netloc:
-        return "URL のホストに「@」か「%」が入っている"
-    try:
-        host = _ascii_host(host)
-    except ValueError:
-        return "URL の形が壊れている"
-    if os.environ.get("IMOZURU_ALLOW_PRIVATE") == "1":
-        return None
-    try:
-        addrs = resolve(host)
-    except (OSError, UnicodeError, ValueError) as e:
-        return f"ホストを引けない（{e}）"
-    for addr in addrs:
-        for ip in _addresses_inside(ipaddress.ip_address(addr.split("%", 1)[0])):  # IPv6 の %eth0 を外す
-            if not _is_public_ip(ip):
-                return (f"手元や内側の宛先（{ip}）には取りに行かない"
-                        "（VPN などで外の名前も内側に引ける環境なら IMOZURU_ALLOW_PRIVATE=1 で外せる）")
-    return None
+    return _core.check_url_safety(url, resolver=lambda host: resolve(host))
 
 
 def _addresses_inside(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> list:
-    """IP と、その IPv6 の中に埋め込まれた IPv4 を返す。
-
-    64:ff9b::7f00:1（NAT64）や ::127.0.0.1 は IPv6 としては「インターネット上」に数えられるが、
-    中の IPv4 は 127.0.0.1。NAT64 のある回線では手元へ届く（2026-10-20 の2回目のレビュー）。
-    """
-    found = [ip]
-    if ip.version == 6:
-        low32 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        if ip.ipv4_mapped:
-            found.append(ip.ipv4_mapped)
-        if ip.sixtofour:
-            found.append(ip.sixtofour)
-        if ip.teredo:
-            found.extend(ip.teredo)
-        if (ip in ipaddress.ip_network("::/96") or ip in ipaddress.ip_network("64:ff9b::/96")
-                or ip in ipaddress.ip_network("64:ff9b:1::/48")):
-            found.append(low32)
-    return found
+    """IP と、その IPv6 の中に埋め込まれた IPv4 を返す（_core.addresses_inside）。"""
+    return _core.addresses_inside(ip)
 
 
 class _Redirect308(urllib.request.HTTPRedirectHandler):
@@ -242,11 +158,9 @@ def _pinned_connection(host: str, port: int, timeout, source_address):
         addrs = list(resolve(host))
     except (OSError, UnicodeError, ValueError) as e:
         raise UnsafeURL(f"ホストを引けない（{e}）")
-    if os.environ.get("IMOZURU_ALLOW_PRIVATE") != "1":
-        for addr in addrs:
-            for ip in _addresses_inside(ipaddress.ip_address(addr.split("%", 1)[0])):
-                if not _is_public_ip(ip):
-                    raise UnsafeURL(f"つなぐ直前に引いた先が手元や内側の宛先（{ip}）だった")
+    hit = _core.check_resolved_ips(host, addrs)
+    if hit is not None:
+        raise UnsafeURL(f"つなぐ直前に引いた先が手元や内側の宛先（{hit[0]}）だった")
     err = None
     full = _real_timeout(timeout)
     order = _connect_order(addrs)

@@ -1684,5 +1684,77 @@ class PackagingTests(unittest.TestCase):
             self.assertIsNone(private_re.search(text), f"{path.name}: 私用絶対パスが残存")
 
 
+class SchemaCompatTests(Base):
+    """v3 の synthesis.json（schema_version 2・文字列の thesis・オブジェクトの topics）の互換と、バージョンの拒否。"""
+
+    def v2(self):
+        d = base()
+        d["schema_version"] = 2
+        d["thesis"] = d["thesis"]["statement"]
+        return d
+
+    def test_schema_version_one_two_and_missing_pass(self):
+        self.assertPasses(base())
+        self.assertPasses(self.v2())
+        legacy = base()
+        del legacy["schema_version"]
+        self.assertPasses(legacy)
+
+    def test_schema_version_wrong_values_are_rejected(self):
+        for bad in ("1", 99, 0, 3, True, False, None, 2.0, [2]):
+            with self.subTest(version=bad):
+                d = base()
+                d["schema_version"] = bad
+                self.assertFails(d, "schema_version")
+
+    def test_v2_string_thesis_builds_and_renders_both_outputs(self):
+        self.put(self.v2())
+        code, out, err = Cli.run("build", self.topic, "--json")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue((self.topic / "insight.md").is_file())
+        self.assertTrue((self.topic / "insight.html").is_file())
+        self.assertIn(BASE["thesis"]["statement"], (self.topic / "insight.md").read_text(encoding="utf-8"))
+
+    def test_v2_thesis_object_without_core_mechanism_uses_statement(self):
+        d = self.v2()
+        d["thesis"] = {"statement": BASE["thesis"]["statement"]}
+        self.assertPasses(d)
+
+    def test_v1_keeps_strict_thesis_shape(self):
+        d = base()
+        d["thesis"] = "文字列だけの thesis"
+        self.assertFails(d, "thesis")
+
+    def test_check_does_not_rewrite_the_file(self):
+        self.put(self.v2())
+        before = (self.topic / "synthesis.json").read_bytes()
+        self.assertEqual(Cli.run("check", self.topic, "--json")[0], 0)
+        self.assertEqual((self.topic / "synthesis.json").read_bytes(), before)
+
+    def test_v2_catalog_reads_string_thesis_and_object_topics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            research = Path(tmp) / "research"
+            for name in ("topic-a", "topic-b"):
+                (research / name / "sources").mkdir(parents=True)
+            ins = research / "insights" / "cross-v2"
+            ins.mkdir(parents=True)
+            d = self.v2()
+            d["topics"] = [{"slug": "topic-a"}, {"topic": "topic-b"}, {"id": "topic-a"}]
+            (ins / "synthesis.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+            code, out, err = Cli.run("catalog", str(research), "--json")
+            self.assertEqual(code, 0, out + err)
+            entry = json.loads(out)["insights"][0]
+            self.assertEqual(entry["thesis"], BASE["thesis"]["statement"])
+            self.assertEqual(sorted(entry["topics"]), ["topic-a", "topic-b"])
+
+    def test_pages_json_sidecar_is_not_a_source(self):
+        sources = imogui.real(self.topic / "sources")
+        (sources / "doc.pdf.pages.json").write_text("{}", encoding="utf-8")
+        target, reason = imogui.resolve_source(sources, "doc.pdf.pages.json")
+        self.assertIsNone(target)
+        self.assertIn("ページ索引", reason)
+        self.assertIsNotNone(imogui.resolve_source(sources, "a.md")[0])
+
+
 if __name__ == "__main__":
     unittest.main()

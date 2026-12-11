@@ -11,19 +11,23 @@
 同じ本文を Europe PMC の全文 XML から取り、見出し・段落ごとの行の .md にする。
 
 使い方:
-    fetch.py <sources_dir> <name> <url> [--no-fallback] [--origin <URL|不明>] [--published <YYYY[-MM[-DD]]|不明>]
+    fetch.py <sources_dir> <name> <url> [--no-fallback] [--wayback] [--origin <URL|不明>] [--published <YYYY[-MM[-DD]]|不明>]
 出力（標準出力に1行・タブ区切り）:
     OK   <name> <保存したファイル> <文字数> <先頭の一行>
     FAIL <name> <理由>
 --origin は二次資料から辿った一次資料の URL、--published は公開日。どちらも fetch-log.jsonl に記録する。
+--wayback は、本体が HTTP 404・410 のときだけ Internet Archive の保存版を取り直す（既定では使わない）。
+保存版は元のページと同じとは限らないため、取得元と保存時刻を記録に残す。
 指定が不正なら通信の前に終了コード 2 で止まる。
 """
 
+import bisect
 import codecs
 import contextlib
 import email.utils
 import functools
 import gzip
+import hashlib
 import http.client
 import io
 import ipaddress
@@ -38,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,8 +51,12 @@ import zlib
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 from xml.parsers import expat
+
+# -I で動かすとスクリプトのフォルダが import の道に入らない（3.11 から -I は -P を含む）ため、自分で追加する
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _core  # noqa: E402  宛先の検査・引用の照合など、複数のスクリプトが共有する判定
 
 # 本文として読める最低の文字数。404 ページや認証の壁は数百〜数千文字に収まる。
 # PDF は英語の論文が多いので高め。HTML は日本語の短い記事を通すため低め
@@ -134,6 +143,11 @@ RETRY_BASE_SECONDS = 1.0
 RETRY_MAX_WAIT_SECONDS = 15.0
 DOWNLOAD_DEADLINE_SECONDS = 120.0
 OA_API_TIMEOUT_SECONDS = 25.0
+# Wayback Machine への問い合わせと取得の上限（秒）。--wayback を付けたときだけ使い、再試行はしない。
+# 404・410 のあとの最後の手段のため、遅いときは待たずに諦める
+WAYBACK_TIMEOUT_SECONDS = 10
+WAYBACK_AVAILABLE = "https://archive.org/wayback/available?url={}"
+WAYBACK_SNAPSHOT = "https://web.archive.org/web/{}id_/{}"
 MAX_OA_CANDIDATES = 4
 EUROPE_PMC_SEARCH = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 OPENALEX_WORK = "https://api.openalex.org/works/https://doi.org/{}"
@@ -159,7 +173,14 @@ class _Redirect308(urllib.request.HTTPRedirectHandler):
         problem = url_problem(newurl)
         if problem:
             raise UnsafeURL(f"転送先 {newurl}: {problem}")
-        return super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, ascii_url(newurl))
+        # 呼び手が転送先を限る（Wayback は web.archive.org の保存版だけ）。転送を重ねても同じ制限を引き継ぐ
+        guard = getattr(req, "imozuru_redirect_guard", None)
+        if guard is not None and not guard(newurl):
+            raise UnsafeURL(f"転送先 {newurl}: 許された宛先の外")
+        redirected = super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, ascii_url(newurl))
+        if redirected is not None and guard is not None:
+            redirected.imozuru_redirect_guard = guard
+        return redirected
 
 
 # 宛先が残っているときに1つの宛先を待つ上限（秒）。IPv6 の経路が無い PC では、IPv6 の宛先ごとに
@@ -204,11 +225,9 @@ def _pinned_connection(host: str, port: int, timeout, source_address):
         addrs = list(resolve(host))
     except (OSError, UnicodeError, ValueError) as e:
         raise UnsafeURL(f"ホストを引けない（{e}）")
-    if os.environ.get("IMOZURU_ALLOW_PRIVATE") != "1":
-        for addr in addrs:
-            for ip in _addresses_inside(ipaddress.ip_address(addr.split("%", 1)[0])):
-                if not (ip.is_global and not (ip.is_multicast or ip.is_unspecified or ip.is_reserved)):
-                    raise UnsafeURL(f"つなぐ直前に引いた先が手元や内側の宛先（{ip}）だった")
+    hit = _core.check_resolved_ips(host, addrs)
+    if hit is not None:
+        raise UnsafeURL(f"つなぐ直前に引いた先が手元や内側の宛先（{hit[0]}）だった")
     err = None
     full = _real_timeout(timeout)
     order = _connect_order(addrs)
@@ -291,135 +310,28 @@ def resolve(host: str) -> list[str]:
 
 
 def url_problem(url: str) -> str | None:
-    """取りに行ってはいけない URL なら理由を、よければ None を返す。
+    """取りに行ってはいけない URL なら理由を、よければ None を返す。判定の本体は _core.check_url_safety。
 
-    URL も転送の先も、検索結果のページを書いた他人が決める。127.0.0.1 や社内の宛先を書かれると、
-    手元で動いているサービス（開発用のサーバー・ローカルの AI・ブラウザのデバッグ口）の中身を
-    sources/ に写してしまう（2026-10-20 のレビュー）。名前を引いた先が全部インターネット上の
-    宛先のときだけ通す。10進や16進で書いた IP も、名前を引けば 127.0.0.1 などになるので同じく止まる。
-    名前を引いてから接続するまでの間に引き先を変える手（DNS rebinding）は、_pinned_connection が
-    つなぐ直前に引き直して確かめた IP へじかにつなぐことで防ぐ。
-    プロキシを通すときは名前をプロキシが引くので、この固定では DNS rebinding を防げない。
-
-    ホストの部分に「@」か「%」があれば断る。urlsplit は「x@a.example」の a.example を見るが、
-    urllib は x@a.example をそのまま引き、「%61」は urllib だけが a に戻す。検査とつなぐ先がずれる。
-    VPN などで外の名前まで内側の宛先に引ける環境では、環境変数 IMOZURU_ALLOW_PRIVATE=1 で
-    宛先の検査だけを外せる（http(s) の検査は残る）。
+    名前を引く resolve はここに残す。テストが fetch.resolve を差し替えて、DNS を使わずに検査できるため。
+    環境変数 IMOZURU_ALLOW_PRIVATE=1 は宛先の検査を全部外し、IMOZURU_ALLOW_FAKE_IP=1 は
+    名前を引いた先が 198.18.0.0/15（Fake-IP）のときだけ通す。IP を直接書いた URL は通さない。
     """
-    try:
-        p = urllib.parse.urlsplit(url)
-        host = p.hostname
-        # 範囲外（:99999）や数字でないポート（:abc・全角の :８０）は、ここで ValueError にして断る。
-        # 全角の数字は古い Python の int() が通すため、ASCII の数字だけかも自分で見る
-        if p.port is not None and p.port > 65535:
-            raise ValueError("ポートが範囲外")
-        if not _PORT_TEXT.fullmatch(p.netloc.rpartition("@")[2]):
-            raise ValueError("ポートが ASCII の数字でない")
-    except ValueError:
-        return "URL の形が壊れている"
-    if p.scheme.lower() not in {"http", "https"}:
-        return "http(s) の URL だけを取りに行く"
-    if not host:
-        return "URL にホストが無い"
-    if "@" in p.netloc or "%" in p.netloc:
-        return "URL のホストに「@」か「%」が入っている"
-    # 国際化ドメイン名は、検査より前に Punycode（ASCII）へ1回だけ直す。検査も接続（ascii_url）も
-    # この直した名前を使うため、検査した宛先とつなぐ宛先がずれない。全角の「。」や全角の数字で
-    # 書いた 127.0.0.1 も、直せば普通の 127.0.0.1 になって下の検査で止まる。
-    # ASCII のホストも同じ関数で LDH を確認する（空白や制御文字を含む名前を resolve に渡さない）
-    try:
-        host = _ascii_host(host)
-    except ValueError:
-        return "URL の形が壊れている"
-    if os.environ.get("IMOZURU_ALLOW_PRIVATE") == "1":
-        return None
-    try:
-        addrs = resolve(host)
-    except (OSError, UnicodeError, ValueError) as e:
-        return f"ホストを引けない（{e}）"
-    for addr in addrs:
-        for ip in _addresses_inside(ipaddress.ip_address(addr.split("%", 1)[0])):  # IPv6 の %eth0 を外す
-            if not (ip.is_global and not (ip.is_multicast or ip.is_unspecified or ip.is_reserved)):
-                return (f"手元や内側の宛先（{ip}）には取りに行かない"
-                        "（VPN などで外の名前も内側に引ける環境なら IMOZURU_ALLOW_PRIVATE=1 で外せる）")
-    return None
+    return _core.check_url_safety(url, resolver=lambda host: resolve(host))
 
 
 def _addresses_inside(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> list:
-    """IP と、その IPv6 の中に埋め込まれた IPv4 を返す。
-
-    64:ff9b::7f00:1（NAT64）や ::127.0.0.1 は IPv6 としては「インターネット上」に数えられるが、
-    中の IPv4 は 127.0.0.1。NAT64 のある回線では手元へ届く（2026-10-20 の2回目のレビュー）。
-    """
-    found = [ip]
-    if ip.version == 6:
-        low32 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        if ip.ipv4_mapped:
-            found.append(ip.ipv4_mapped)
-        if ip.sixtofour:
-            found.append(ip.sixtofour)
-        if ip.teredo:
-            found.extend(ip.teredo)
-        if (ip in ipaddress.ip_network("::/96") or ip in ipaddress.ip_network("64:ff9b::/96")
-                or ip in ipaddress.ip_network("64:ff9b:1::/48")):
-            found.append(low32)
-    return found
-
-
-# ホスト名のラベル（RFC 1123）。英数字で始まり終わり、間にハイフンを許す
-_LDH_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-# 「host:port」の port 部分が ASCII の数字だけ（空も可）のとき一致する。IPv6 の「[::1]:80」にも使う
-_PORT_TEXT = re.compile(r"(?:\[[^\]]*\]|[^:\[\]]*)(?::[0-9]*)?")
+    """IP と、その IPv6 の中に埋め込まれた IPv4 を返す（_core.addresses_inside）。"""
+    return _core.addresses_inside(ip)
 
 
 def _ascii_host(host: str) -> str:
-    """ホスト名を ASCII にする。ASCII ならそのまま、非 ASCII なら IDNA（Punycode）に直して返す。
-
-    空・制御文字を含む・IDNA に直せない（空のラベルや長すぎるラベル）ときは ValueError。
-    直した結果が IP リテラルでなければ、各ラベルが LDH（英数字とハイフン・両端はハイフンでない・63 字まで）かも確認する。
-    全角の「％」（NFKC で「%」になる）や NBSP のように、IDNA の変換を通っても ASCII の記号や空白で残る字を、
-    ホストとして通さないため。FQDN の末尾の「.」は1個だけ許す。
-    標準の idna 符号化（IDNA 2003）を使うのは、外のパッケージを入れず、http.client が
-    つなぐときに使う変換と同じ結果にそろえるため。
-    """
-    if not host or any(ord(c) < 0x20 or ord(c) == 0x7F for c in host):
-        raise ValueError("ホスト名が空か、制御文字を含む")
-    if host.isascii():
-        ascii_host = host
-    else:
-        try:
-            ascii_host = host.encode("idna").decode("ascii")
-        except UnicodeError as e:
-            raise ValueError(f"ホスト名を IDNA に直せない（{e}）") from e
-    try:
-        ipaddress.ip_address(ascii_host)
-    except ValueError:
-        labels = ascii_host.split(".")
-        if len(labels) > 1 and labels[-1] == "":
-            labels.pop()  # FQDN の末尾の「.」
-        if not all(_LDH_LABEL.fullmatch(label) for label in labels):
-            raise ValueError("ホスト名のラベルが LDH（英数字とハイフン）でない") from None
-    return ascii_host
+    """ホスト名を ASCII（IDNA）にして LDH を確認する（_core.ascii_host）。"""
+    return _core.ascii_host(host)
 
 
 def ascii_url(url: str) -> str:
-    """パスとクエリにそのまま入った日本語の字などを % で符号化し、国際化ドメイン名を Punycode にする。
-
-    urllib は要求の行を ASCII で組むので、辞書の項目名や自治体のファイル名を符号化せずに
-    書いたリンクは UnicodeEncodeError で止まる（和竿の漆塗りの試行で 36 本中 2 本）。
-    safe に % を入れるため、符号化済みの URL は変わらない。
-    ホストが非 ASCII なら、url_problem が検査したのと同じ _ascii_host の結果に差し替える（ポートは残す）。
-    「@」か「%」を含む netloc は url_problem が断るため、ここでも触らない。
-    """
-    p = urllib.parse.urlsplit(url)
-    path = urllib.parse.quote(p.path, safe="/%:@!$&'()*+,;=~")
-    query = urllib.parse.quote(p.query, safe="=&%/:+?@!$'()*,;~")
-    netloc = p.netloc
-    host = p.hostname
-    if host and not host.isascii() and "@" not in netloc and "%" not in netloc:
-        port = p.port  # 範囲外のポートは ValueError。検査済みの URL では起きない
-        netloc = _ascii_host(host) + (f":{port}" if port is not None else "")
-    return urllib.parse.urlunsplit((p.scheme, netloc, path, query, p.fragment))
+    """パス・クエリを % で符号化し、国際化ドメイン名を Punycode にする（_core.ascii_url）。"""
+    return _core.ascii_url(url)
 
 
 # ふだんの名乗り。ブラウザでないと本文を返さないサイトがあるので、ブラウザの形で始める。
@@ -503,6 +415,8 @@ def _download_impl(
     *,
     retries: int = MAX_TRANSIENT_RETRIES,
     deadline_seconds: float = DOWNLOAD_DEADLINE_SECONDS,
+    redirect_guard: Callable[[str], bool] | None = None,
+    final_url_out: list[str] | None = None,
 ) -> tuple[bytes, str]:
     global _LAST_RETRIED
     _LAST_RETRIED = 0
@@ -511,6 +425,8 @@ def _download_impl(
         raise UnsafeURL(problem)
     deadline = time.monotonic() + max(1.0, deadline_seconds)
     req = urllib.request.Request(ascii_url(url), headers={"User-Agent": user_agent})
+    if redirect_guard is not None:
+        req.imozuru_redirect_guard = redirect_guard
     for attempt in range(max(0, retries) + 1):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -528,6 +444,8 @@ def _download_impl(
                     # 引数で MAX_BYTES を渡す（既定値は定義時に固定されるため）
                     body = _decompress_gzip_bounded(body, MAX_BYTES)
                 _LAST_RETRIED = attempt
+                if final_url_out is not None:
+                    final_url_out.append(res.geturl())  # 転送をたどった末の URL
                 return body, ctype
         except urllib.error.HTTPError as e:
             retry_after = _parse_retry_after(e.headers.get("Retry-After") if e.headers else None)
@@ -548,7 +466,15 @@ def _download_impl(
     raise TimeoutError("取得の再試行上限に達した")
 
 
-def download(url: str, user_agent: str = BROWSER_UA) -> tuple[bytes, str]:
+def download(
+    url: str,
+    user_agent: str = BROWSER_UA,
+    *,
+    retries: int = MAX_TRANSIENT_RETRIES,
+    deadline_seconds: float = DOWNLOAD_DEADLINE_SECONDS,
+    redirect_guard: Callable[[str], bool] | None = None,
+    final_url_out: list[str] | None = None,
+) -> tuple[bytes, str]:
     """URL を取りに行き、本体と Content-Type を返す。
 
     MAX_BYTES を超える本体や、Content-Length に届かずに切れた本体は、取得ごと失敗にする。
@@ -556,8 +482,12 @@ def download(url: str, user_agent: str = BROWSER_UA) -> tuple[bytes, str]:
     切れた原文を OK として残すと、後ろの部分を引用できないのに「原文に無い」と読み違える。
     read(n) は接続が途中で切れても例外を出さないので、残りの長さ（res.length）で確かめる。
     HTTP 429/503/504 とタイムアウトだけ、期限と回数の上限内でジッター付き再試行する。
+    retries と deadline_seconds は、再試行しない・短い期限で諦める呼び手（Wayback）が上書きする。
+    redirect_guard は、転送先の URL を受けて、たどってよいかを返す関数。偽なら UnsafeURL で止め、転送先へつながない。
+    final_url_out に、取れたときの最終の URL（転送をたどった末）を 1 件追加する。
     """
-    return _download_impl(url, user_agent)
+    return _download_impl(url, user_agent, retries=retries, deadline_seconds=deadline_seconds,
+                          redirect_guard=redirect_guard, final_url_out=final_url_out)
 
 
 def pdf_save(url: str, out: Path) -> bool:
@@ -759,9 +689,65 @@ PDFMINER = ("import sys\nfrom pdfminer.high_level import extract_text\n"
 def has_pdfminer() -> bool:
     """文字にするときと同じ子の処理で、pdfminer.six を読み込めるか。
     この処理の中で調べると、-I で動かしたときに pip install --user で入れたものが見えない"""
-    done = run_tool([sys.executable, "-c", "import pdfminer.high_level"], stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, cwd=Path(__file__).resolve().parent)
+    with _scratch_cwd():
+        done = run_tool([sys.executable, "-c", "import pdfminer.high_level"], stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, cwd=Path(__file__).resolve().parent)
     return done is not None and done.returncode == 0
+
+
+@contextlib.contextmanager
+def _scratch_cwd():
+    """空の一時フォルダを作り、この間だけ処理の作業フォルダをそこへ移す。使う側は一時フォルダの名前を受け取る。
+
+    道具の有無を調べる呼び出し（pdftotext -v・pdfminer.six の読み込み）は、cwd を渡すだけでは足りない。
+    run_tool を差し替えた偽物は cwd を無視し、引数の最後の名前のファイルを手元に作ってしまう。
+    作業フォルダ自体を移しておけば、偽物の書き込みも一時フォルダの中で済み、片付けで消える。
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            before = os.getcwd()
+        except OSError:
+            before = None  # 作業フォルダが消えている。移さず、戻しもしない
+        if before is not None:
+            os.chdir(tmp)
+        try:
+            yield tmp
+        finally:
+            if before is not None:
+                os.chdir(before)
+
+
+@functools.lru_cache(maxsize=None)
+def is_poppler_pdftotext() -> bool:
+    """PATH の pdftotext が Poppler 版か。Xpdf 版なら False。
+
+    Xpdf の pdftotext（Git for Windows に入っているもの）は、日本語などの CID フォントを
+    日本語フォントの対応表なしでは読めず、ギリシャ文字・アラビア文字・結合記号が混ざった文字化けを返す（Issue #28）。
+    `-v` の版の出力に poppler の名前があるかで見分ける（Xpdf は stderr に出す）。
+    作業フォルダを新しい空の一時フォルダにするのは、テストの偽の pdftotext がフォルダに書き込まないため。
+    出力が空か、動かせなかったときは判断できないため、これまでどおり使う側（True）にする。
+    """
+    try:
+        with _scratch_cwd() as tmp:
+            done = run_tool(["pdftotext", "-v"], capture_output=True, encoding="utf-8", errors="replace", cwd=tmp)
+    except OSError:
+        return True
+    if done is None:
+        return True
+    printed = f"{done.stdout}\n{done.stderr}" if (done.stdout or done.stderr) else ""
+    return not printed.strip() or "poppler" in printed.lower()
+
+
+def _pdftotext_command(pdf: Path, out: Path) -> list[str]:
+    # Xpdf の pdftotext（Git for Windows に入っている）は既定で Latin-1 を出すため、
+    # -enc UTF-8 で出力の文字コードを決める。poppler の pdftotext も同じ引数を受け付ける（#3）
+    return ["pdftotext", "-layout", "-enc", "UTF-8", str(pdf), str(out)]
+
+
+def _pdfminer_command(pdf: Path, out: Path) -> list[str]:
+    # 子の処理の作業フォルダは、取ってきたファイルの無いこのスクリプトのフォルダにする。
+    # python -c は作業フォルダから先に読み込むため、ダウンロードの隣で動かさない
+    return [sys.executable, "-c", PDFMINER, str(pdf), str(out)]
 
 
 def pdf_text_command(pdf: Path, out: Path) -> list[str] | None:
@@ -769,16 +755,14 @@ def pdf_text_command(pdf: Path, out: Path) -> list[str] | None:
 
     poppler を入れられない環境（sudo が使えない WSL など）でも、pip で入る pdfminer.six なら
     文字の層がある PDF まで読める（#15）。行の切れ方は pdftotext と違うが、抜き書きの照合は
-    同じ .txt に対して行うので困らない。文字の層が無い PDF の OCR は pdftoppm が要るまま
+    同じ .txt に対して行うため困らない。文字の層が無い PDF の OCR は pdftoppm が必要なまま。
+    pdftotext が Xpdf 版で、pdfminer.six（か pdf2txt.py）もあるときは、pdfminer.six を先にする。
+    Xpdf は日本語の PDF を文字化けさせる（Issue #28）。Xpdf しか無いときは、前と同じく pdftotext を使う
     """
-    if not missing("pdftotext"):
-        # Xpdf の pdftotext（Git for Windows に入っている）は既定で Latin-1 を出すので、
-        # -enc UTF-8 で出力の文字コードを決める。poppler の pdftotext も同じ引数を受け付ける（#3）
-        return ["pdftotext", "-layout", "-enc", "UTF-8", str(pdf), str(out)]
+    if not missing("pdftotext") and (is_poppler_pdftotext() or not (has_pdfminer() or has_pdf2txt())):
+        return _pdftotext_command(pdf, out)
     if has_pdfminer():
-        # 子の処理の作業フォルダは、取ってきたファイルの無いこのスクリプトの置き場にする。
-        # python -c は作業フォルダから先に読み込むので、ダウンロードの隣で動かさない
-        return [sys.executable, "-c", PDFMINER, str(pdf), str(out)]
+        return _pdfminer_command(pdf, out)
     if has_pdf2txt():
         return ["pdf2txt.py", "-o", str(out), str(pdf)]
     return None
@@ -790,13 +774,26 @@ def has_pdf2txt() -> bool:
     return os.name != "nt" and not missing("pdf2txt.py")
 
 
-def pdf_to_text(pdf: Path) -> str:
-    """PDF を、行番号で原文を指せる文字にする。pdftotext なら段組みを保つ -layout を使う。"""
-    out = pdf.with_suffix(".txt")
-    # 子の処理は別の作業フォルダで動かすので、ファイルは絶対パスで渡す
-    cmd = pdf_text_command(pdf.resolve(), out.resolve())
-    if cmd is None:
-        return ""
+def _alternate_pdf_text_command(primary: list[str], pdf: Path, out: Path) -> list[str] | None:
+    """主の抽出器と別の道具で、同じ PDF を文字にするコマンド。無ければ None。
+
+    主が pdftotext なら pdfminer.six（か pdf2txt.py）、主が pdfminer.six なら Poppler の pdftotext。
+    Xpdf の pdftotext は代わりにしない（読めない PDF が同じ化け方をするだけ）。
+    pdf2txt.py は PATH を直接見る。pdf_text_command が使う has_pdf2txt と違い、テストの missing の差し替えに引きずられない。
+    """
+    if primary and primary[0] == "pdftotext":
+        if has_pdfminer():
+            return _pdfminer_command(pdf, out)
+        if os.name != "nt" and shutil.which("pdf2txt.py") is not None:
+            return ["pdf2txt.py", "-o", str(out), str(pdf)]
+        return None
+    if not missing("pdftotext") and is_poppler_pdftotext():
+        return _pdftotext_command(pdf, out)
+    return None
+
+
+def _run_pdf_extractor(cmd: list[str], out: Path) -> str:
+    """抽出コマンドを動かして .txt を読む。時間切れ・失敗・大きすぎる出力は空文字にして .txt を消す。"""
     done = run_tool(cmd, stderr=subprocess.DEVNULL, cwd=Path(__file__).resolve().parent)
     # 時間切れの書きかけ、途中で失敗した書きかけ、圧縮を解くと何 GB にもなる PDF の文字は使わない。
     # 書きかけを使うと、後半を引用できないのに「原文に無い」と読み違える
@@ -804,6 +801,188 @@ def pdf_to_text(pdf: Path) -> str:
         out.unlink(missing_ok=True)
         return ""
     return out.read_text(encoding="utf-8", errors="replace") if out.exists() else ""
+
+
+def pdf_to_text(pdf: Path) -> str:
+    """PDF を、行番号で原文を指せる文字にする。pdftotext なら段組みを保つ -layout を使う。
+
+    主の抽出器の結果が短い・壁か短すぎると判定される・文字化けしているときは、別の抽出器
+    （pdftotext ↔ pdfminer.six）でもう一度読み、化けていなくてより良ければそちらに置き換える。
+    OCR に回す前にやるのは、文字の層がある PDF を OCR で読み直すより速く、誤りも少ないため。
+    """
+    out = pdf.with_suffix(".txt")
+    # 子の処理は別の作業フォルダで動かすため、ファイルは絶対パスで渡す
+    cmd = pdf_text_command(pdf.resolve(), out.resolve())
+    if cmd is None:
+        return ""
+    text = _run_pdf_extractor(cmd, out)
+    garbled = is_garbled_pdf_text(text)
+    if not garbled and content_problem(text, is_pdf=True)[0] is None:
+        return text
+    with tempfile.TemporaryDirectory(prefix=".imozuru-pdf-alt-", dir=pdf.parent) as tmp:
+        alt_out = Path(tmp).resolve() / "alt.txt"
+        alt_cmd = _alternate_pdf_text_command(cmd, pdf.resolve(), alt_out)
+        alt = _run_pdf_extractor(alt_cmd, alt_out) if alt_cmd is not None else ""
+        if not alt.strip() or is_garbled_pdf_text(alt):
+            return text
+        if garbled or len(alt.strip()) > len(text.strip()):
+            # 置き換えは、読めた別の抽出器の結果が主より良いときだけ。.txt は主の出力のままか、これで上書きする
+            shutil.copyfile(alt_out, out)
+            return out.read_text(encoding="utf-8", errors="replace")
+    return text
+
+
+# 文字化けの検査に使う文字体系の範囲（開始, 終了, 名前）。unicodedata には文字体系を返す関数が無いため、
+# 範囲で引く。ラテン文字は他の文字体系との境目を数えないため、PDF が出す合字（ﬁ・ﬂ）まで含める
+_SCRIPT_TABLE = sorted([
+    (0x0041, 0x024F, "latin"), (0x0250, 0x02AF, "latin"), (0x1E00, 0x1EFF, "latin"), (0x2C60, 0x2C7F, "latin"),
+    (0xA720, 0xA7FF, "latin"), (0xFB00, 0xFB06, "latin"), (0xFF21, 0xFF5A, "latin"),
+    (0x0370, 0x03FF, "greek"), (0x1F00, 0x1FFF, "greek"),
+    (0x0400, 0x052F, "cyrillic"), (0x1C80, 0x1C8F, "cyrillic"), (0x2DE0, 0x2DFF, "cyrillic"), (0xA640, 0xA69F, "cyrillic"),
+    (0x0530, 0x058F, "armenian"), (0x0590, 0x05FF, "hebrew"), (0xFB1D, 0xFB4F, "hebrew"),
+    (0x0600, 0x06FF, "arabic"), (0x0750, 0x077F, "arabic"), (0x08A0, 0x08FF, "arabic"),
+    (0xFB50, 0xFDFF, "arabic"), (0xFE70, 0xFEFF, "arabic"),
+    (0x0900, 0x097F, "devanagari"), (0x0980, 0x09FF, "bengali"), (0x0A00, 0x0A7F, "gurmukhi"),
+    (0x0A80, 0x0AFF, "gujarati"), (0x0B00, 0x0B7F, "oriya"), (0x0B80, 0x0BFF, "tamil"),
+    (0x0C00, 0x0C7F, "telugu"), (0x0C80, 0x0CFF, "kannada"), (0x0D00, 0x0D7F, "malayalam"),
+    (0x0D80, 0x0DFF, "sinhala"), (0x0E00, 0x0E7F, "thai"), (0x0E80, 0x0EFF, "lao"), (0x0F00, 0x0FFF, "tibetan"),
+    (0x1000, 0x109F, "myanmar"), (0x10A0, 0x10FF, "georgian"), (0x1780, 0x17FF, "khmer"),
+    (0x1100, 0x11FF, "hangul"), (0x3130, 0x318F, "hangul"), (0xA960, 0xA97F, "hangul"),
+    (0xAC00, 0xD7FF, "hangul"), (0xFFA0, 0xFFDC, "hangul"),
+    # 漢字・ひらがな・カタカナは日本語の文に混ざるため、1つの文字体系として扱う
+    (0x3040, 0x30FF, "cjk"), (0x3100, 0x312F, "cjk"), (0x31F0, 0x31FF, "cjk"), (0x3400, 0x4DBF, "cjk"),
+    (0x4E00, 0x9FFF, "cjk"), (0xF900, 0xFAFF, "cjk"), (0xFF66, 0xFF9F, "cjk"), (0x20000, 0x2FA1F, "cjk"),
+])
+_SCRIPT_STARTS = [row[0] for row in _SCRIPT_TABLE]
+# 漢字とハングルは、韓国語の文が漢字語を混ぜるため、隣り合っても文字化けの印にしない
+_COMPATIBLE_SCRIPTS = frozenset({frozenset({"cjk", "hangul"})})
+# 化けの検査にかける上限。PDF の文字は最大 40MB になり、1回の取得で何度も検査するため、等間隔の4か所だけ見る
+_GARBLE_SAMPLE_CHARS = 50_000
+_GARBLE_MIN_CHARS = 80
+_GARBLE_RATIO = 0.05
+# 日本語の UTF-8 を Shift-JIS として読み違えると出る字（「縺」は「あ」行の UTF-8 の先頭2バイトの読み）と半角カナ
+_MOJIBAKE_CHARS = frozenset("縺繝繧ｮ")
+_MOJIBAKE_RATIO = 0.20
+_MOJIBAKE_MAX_HIRAGANA = 0.02
+
+
+def _script_of(cp: int) -> str | None:
+    """文字（コードポイント）の文字体系の名前。表に無い字は None。"""
+    i = bisect.bisect_right(_SCRIPT_STARTS, cp) - 1
+    if i >= 0:
+        lo, hi, name = _SCRIPT_TABLE[i]
+        if lo <= cp <= hi:
+            return name
+    return None
+
+
+def _garble_sample(text: str) -> str:
+    if len(text) <= _GARBLE_SAMPLE_CHARS * 4:
+        return text
+    step = len(text) // 4
+    return "".join(text[k * step:k * step + _GARBLE_SAMPLE_CHARS] for k in range(4))
+
+
+@functools.lru_cache(maxsize=8)
+def is_garbled_pdf_text(text: str) -> bool:
+    """PDF から抽出した本文が文字化けしているか。
+
+    次のどれかに当たると化けとみなす。空白以外が 80 字に満たない文は判断しない。
+    (a) 置換文字 U+FFFD・私用領域・制御文字が 5% 以上
+    (b) Xpdf の CID フォントの読み違えで出る、複数の文字体系の混在
+        - 隣り合う文字が互いに別の非ラテン文字体系（ギリシャ・キリル・アラビア・ヘブライ・インド系など）である境目が 5% 以上
+        - 3% 以上を占める非ラテンの文字体系が 3 つ以上
+        漢字・かな・カナは1つの体系、ラテンは他との境目を数えない（英語に日本語が混ざるのは普通）
+    (c) 直前に基底文字の無い結合記号、または3つ以上続く結合記号が 5% 以上
+    (d) Shift-JIS を UTF-8 として読んだ化け（「縺」「繝」と半角カナが 20% 以上で、ひらがなが 2% 未満）
+    ふつうの日本語・英語・韓国語・中国語・ロシア語・アラビア語・ギリシャ語・ヘブライ語・ヒンディー語・
+    ベトナム語・フランス語・ドイツ語・スペイン語の本文には当たらない
+    """
+    sample = _garble_sample(text)
+    total = broken = transitions = hira = mojibake = marks_bad = 0
+    script_counts: dict[str, int] = {}
+    prev_script: str | None = None
+    run_len = 0
+    run_orphan = False
+    after_base = False  # 直前（空白をはさまない）に基底文字があるか
+    for ch in sample:
+        if ch.isspace():
+            if run_len and (run_orphan or run_len >= 3):
+                marks_bad += run_len
+            run_len = 0
+            prev_script = None
+            after_base = False
+            continue
+        total += 1
+        cat = unicodedata.category(ch)
+        if ch == "\ufffd" or cat in ("Co", "Cc"):
+            broken += 1
+        if cat[0] == "M":
+            if run_len == 0:
+                run_orphan = not after_base
+            run_len += 1
+            continue
+        if run_len and (run_orphan or run_len >= 3):
+            marks_bad += run_len
+        run_len = 0
+        after_base = True
+        cp = ord(ch)
+        if 0x3041 <= cp <= 0x309F:
+            hira += 1
+        if ch in _MOJIBAKE_CHARS or 0xFF71 <= cp <= 0xFF9F:
+            mojibake += 1
+        if cat[0] != "L":
+            prev_script = None
+            continue
+        script = _script_of(cp)
+        if script is not None and script != "latin":
+            script_counts[script] = script_counts.get(script, 0) + 1
+        if (prev_script is not None and script is not None and script != prev_script
+                and "latin" not in (script, prev_script)
+                and frozenset({script, prev_script}) not in _COMPATIBLE_SCRIPTS):
+            transitions += 1
+        prev_script = script
+    if run_len and (run_orphan or run_len >= 3):
+        marks_bad += run_len
+    if total < _GARBLE_MIN_CHARS:
+        return False
+    if (broken / total >= _GARBLE_RATIO or transitions / total >= _GARBLE_RATIO
+            or marks_bad / total >= _GARBLE_RATIO):
+        return True
+    if sum(1 for n in script_counts.values() if n / total >= 0.03) >= 3:
+        return True
+    return mojibake / total >= _MOJIBAKE_RATIO and hira / total < _MOJIBAKE_MAX_HIRAGANA
+
+
+PAGES_INDEX_VERSION = 1
+
+
+def build_pdf_page_index(text: str, source_file: str) -> dict | None:
+    r"""ページ区切り（\f）を含む PDF の文字から、ページごとの行の範囲（1始まり・\n で数えた行）を返す。
+
+    文字は一切変えない。行番号は抜き書きの照合（verify_quote_lines）と同じ「\n だけで数える」数え方なので、
+    索引の行をそのまま引用の行に使える。\f が無ければ None（pdfminer.six の出力など）。
+    最後の \f の後ろが空なら、その後ろにはページを作らない。
+    """
+    if "\f" not in text:
+        return None
+    pages = []
+    start = 0
+    while start <= len(text):
+        stop = text.find("\f", start)
+        last = stop < 0
+        if last:
+            stop = len(text)
+        if last and stop == start:
+            break  # 最後の \f の後ろが空
+        first_line = 1 + text.count("\n", 0, start)
+        # 空のページ（\f が続く）は、その \f がある行を指す
+        last_line = 1 + text.count("\n", 0, stop - 1) if stop > start else first_line
+        pages.append({"page": len(pages) + 1, "start_line": first_line, "end_line": max(first_line, last_line)})
+        if last:
+            break
+        start = stop + 1
+    return {"version": PAGES_INDEX_VERSION, "source": source_file, "pages": pages}
 
 
 def ocr_langs() -> str:
@@ -896,10 +1075,12 @@ def ocr_if_longer(pdf: Path, text: str) -> tuple[str, str]:
     ocr, note = ocr_pdf(pdf)
     if len(ocr.strip()) <= len(text.strip()):
         return text, note
-    pdf.with_suffix(".txt").write_text(
-        f"（OCR で起こした本文。{OCR_MAX_PAGES} ページを超える分は起こしていない。"
-        "誤りが残るので、引用は原本の PDF で確かめる）\n\n" + ocr, encoding="utf-8", newline=SOURCE_NEWLINE)
-    return ocr, ""
+    # 見出しの 2 行（本文 1 行と空行）まで含めた全文を返す。呼び手はこの文字列からページ索引（.pages.json）の
+    # 行番号を数える。見出しを抜いた本文を返すと、索引の行が保存した .txt の実際の行より 2 行前にずれる
+    full_text = (f"（OCR で起こした本文。{OCR_MAX_PAGES} ページを超える分は起こしていない。"
+                 "誤りが残るので、引用は原本の PDF で確かめる）\n\n" + ocr)
+    pdf.with_suffix(".txt").write_text(full_text, encoding="utf-8", newline=SOURCE_NEWLINE)
+    return full_text, ""
 
 
 HAS_AX = shutil.which("ax") is not None
@@ -1477,10 +1658,22 @@ def first_line(text: str) -> str:
     return ""
 
 
-def save_verified(saved: Path, kept: Path, destination: Path) -> Path:
-    """検査済みの原文を移し、途中で失敗したら保存済みの原文を戻す。"""
+def save_verified(saved: Path, kept: Path, destination: Path, *, extras: tuple[Path, ...] = ()) -> Path:
+    """検査済みの原文を移し、途中で失敗したら保存済みの原文を戻す。
+
+    extras は原文と一緒に動かす付属のファイル（PDF のページ索引 <名前>.pages.json）。
+    PDF を保存するのに extras へ索引が無いときは、保存先に残っている同じ名前の古い索引を消す。
+    新しい PDF に古い索引が残ると、ページの行がずれた索引が新しい本文を指してしまうため。
+    索引も、PDF と本文と同じく全部退避してから移し、途中で失敗したら戻す。
+    """
     files = [saved, kept] if saved != kept else [kept]
+    files += [e for e in extras if e not in files]
     files = [p for p in files if p.parent != destination]
+    stale: list[Path] = []
+    if saved.suffix == ".pdf":
+        sidecar = destination / f"{kept.stem}{_core.PAGES_INDEX_SUFFIX}"
+        if all(p.name != sidecar.name for p in files) and (sidecar.exists() or sidecar.is_symlink()):
+            stale.append(sidecar)
     # 保存先に同じ名前のフォルダがあれば、何も動かす前に断る。Linux はフォルダを退避の一時ファイルへ
     # 移す操作を断るが、Windows の os.replace は移してしまい、後片付けで消せずに失敗して、
     # フォルダが隠れた名前のまま残った（2026-10-26 に Windows で試験を回して分かった）。
@@ -1493,8 +1686,7 @@ def save_verified(saved: Path, kept: Path, destination: Path) -> Path:
     # 強制終了や電源断のときは退避した写しが残るだけで、自動では戻らない（その備えが要るなら復旧の記録を残す形にする）
     try:
         # PDF と本文の片方だけ新しくなると引用元が食い違うので、両方を退避してから移す。
-        for source in files:
-            target = destination / source.name
+        for target in [destination / source.name for source in files] + stale:
             if target.exists() or target.is_symlink():
                 with tempfile.NamedTemporaryFile(prefix=f".{target.name}-", dir=destination, delete=False) as tmp:
                     backup = Path(tmp.name)
@@ -1524,12 +1716,14 @@ def valid_source_name(name: str) -> bool:
 
     Windows で使えない字（<>"|?*）は、そこで保存が OSError で止まるので先に断る。
     字の向きを変える制御文字（U+202E など）は、名前の見た目を偽れるので断る。
+    「.pages」で終わる名前は、PDF のページ索引（<名前>.pages.json）と同じファイル名になりうるため断る。
     """
     device = name.split(".", 1)[0].rstrip(" ").upper()
     return (bool(name.strip(" .")) and name == name.rstrip(" .")
             and not any(c in name for c in "/\\:<>\"|?*")
             and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)
             and not re.search(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", name)
+            and not name.lower().endswith(".pages")
             and device not in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
             and not re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", device))
 
@@ -1731,16 +1925,211 @@ def _oa_candidates_from_openalex(doi: str, original_url: str) -> list[tuple[str,
     return pdfs + landings
 
 
-def content_problem(text: str, *, is_pdf: bool, short_ok: bool = False) -> tuple[str | None, str | None]:
-    """本文が壁・確認画面か短すぎるかを判定し、(種別, 理由) を返す。問題なければ (None, None)。"""
+def content_problem(
+    text: str,
+    *,
+    is_pdf: bool,
+    short_ok: bool = False,
+    html_images: dict | None = None,
+) -> tuple[str | None, str | None]:
+    """本文が壁・確認画面か短すぎるか文字化けかを判定し、(種別, 理由) を返す。問題なければ (None, None)。
+
+    種別は wall（壁）・image_locked（本文が画像に入っていて文字では取れない）・garbled（PDF の文字化け）・short。
+    html_images は inspect_html_images の結果。HTML の本文が短くて、本文に使う画像があるときだけ、
+    short ではなく image_locked にする（文字が少ないだけのページと、画像に文字を入れたページを分けるため）。
+    """
     floor = 1 if short_ok else (MIN_TEXT_CHARS if is_pdf and not mostly_cjk(text) else MIN_HTML_CHARS)
     head = text[:4000].lower()
     wall = next((p for p in (*WALL_PATTERNS, *CHALLENGE_PATTERNS) if p in head), None)
     if wall and len(text) < MIN_TEXT_CHARS * 4:
         return "wall", f"壁に当たった（{wall}）"
+    if is_pdf and not short_ok and is_garbled_pdf_text(text):
+        return "garbled", ("PDF の抽出本文が文字化けしている"
+                           "（Xpdf の日本語フォント未対応の可能性。poppler または pdfminer.six の導入を推奨）")
+    count = (html_images or {}).get("content_image_count", 0)
+    if not is_pdf and not short_ok and len(text) < MIN_HTML_CHARS and isinstance(count, int) and count >= 1:
+        return "image_locked", f"画像ロック（本文{len(text)}文字・画像{count}件・要ビジョン確認）"
+    # ナビ・ヘッダー・フッターのリンクの URL で文字数だけ満たした、中身の無いページ（偽の OK）を落とす。
+    # 枠を除いた本文が下限に届かないなら、本文が短いページと同じに扱う
+    body_chars = (html_images or {}).get("body_text_chars")
+    if (not is_pdf and not short_ok and isinstance(body_chars, int) and body_chars < MIN_HTML_CHARS
+            and len(text) >= MIN_HTML_CHARS):
+        if isinstance(count, int) and count >= 1:
+            return "image_locked", f"画像ロック（枠を除く本文{body_chars}文字・画像{count}件・要ビジョン確認）"
+        return "short", f"枠（ナビ・ヘッダー・フッター）を除く本文が短すぎる（{body_chars}文字）"
     if not text.strip() or len(text) < floor:
         return "short", f"本文が短すぎる（{len(text)}文字）"
     return None, None
+
+
+# 本文の画像とみなさない、小さな画像の大きさ。追跡用の 1px の画像（幅か高さが 2 以下）と、
+# 両方が 40px 未満のアイコンは、ページの本文が画像に入っている証拠にならない
+_TRACKING_PIXEL_MAX = 2
+_ICON_MAX = 40
+MAX_IMAGE_URLS = 10
+MAX_IMAGE_URL_CHARS = 2048
+_IMAGE_URL_UNSAFE = re.compile(r"[\x00-\x20\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\"'<>\\]")
+# ページの枠（ロゴ・ナビ・フッター）に当たる要素。この中の画像と文字は、本文として数えない
+_CHROME_TAGS = frozenset({"nav", "header", "footer"})
+# 中身が画面に文字として出ない要素
+_HIDDEN_TAGS = frozenset({"head", "title", "script", "style", "noscript", "template", "svg"})
+# 飾りの画像（ロゴ・アイコン・アバター・絵文字）を名乗る class・id・alt・ファイル名の語。
+# 語の前後が英字でないときだけ当てる（「logo」は当てるが「catalogo」「iconic」は当てない）
+_DECORATIVE_IMAGE_HINT = re.compile(r"(?<![a-z])(?:logo|favicon|avatar|emoji|sprite|icon|badge)s?(?![a-z])", re.I)
+
+
+def _pixel_size(value: str | None) -> int | None:
+    """width・height 属性の値（「120」「120px」）を整数にする。「50%」や空は None（大きさを決められない）。"""
+    m = re.fullmatch(r"\s*([0-9]{1,5})(?:px)?\s*", value or "", re.I)
+    return int(m.group(1)) if m else None
+
+
+class _ImageInspector(HTMLParser):
+    """HTML の中の、本文に使われていそうな画像を数え、枠（nav・header・footer）を除いた本文の文字数も数える。"""
+
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.counts = {"img": 0, "picture": 0, "canvas": 0, "object": 0}
+        self.urls: list[str] = []
+        self.body_chars = 0
+        self._in_picture = False
+        self._picture_has_img = False
+        self._picture_in_chrome = False
+        self._chrome = 0
+        self._hidden = 0
+
+    def _add_url(self, raw: str | None) -> None:
+        if not raw or len(self.urls) >= MAX_IMAGE_URLS:
+            return
+        raw = raw.strip().split()[0] if raw.strip() else ""
+        if not raw or len(raw) > MAX_IMAGE_URL_CHARS:
+            return
+        try:
+            url = urllib.parse.urljoin(self.base_url, raw)
+        except ValueError:
+            return
+        # ページが決めた文字列が記録に入る。http(s) だけを通し、制御文字・向きを変える字・空白・引用符は断る。
+        # この URL は記録するだけで、取りに行かない
+        if (urllib.parse.urlsplit(url).scheme.lower() in ("http", "https") and len(url) <= MAX_IMAGE_URL_CHARS
+                and not _IMAGE_URL_UNSAFE.search(url) and url not in self.urls):
+            self.urls.append(url)
+
+    @staticmethod
+    def _decorative(a: dict) -> bool:
+        """class・id・alt・画像のファイル名が、ロゴやアイコンを名乗っているか。"""
+        src = (a.get("src") or a.get("data-src") or "").split("?")[0].rsplit("/", 1)[-1]
+        return any(_DECORATIVE_IMAGE_HINT.search(v or "") for v in (a.get("class"), a.get("id"), a.get("alt"), src))
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        a = {k.lower(): v for k, v in attrs}
+        if tag == "body":
+            self._hidden = 0  # <head> や <title> の閉じ忘れが本文まで隠さないよう、<body> で戻す
+        elif tag == "main":
+            self._chrome = 0  # nav などの閉じ忘れが本文まで枠にしないよう、<main> で枠の外へ戻す
+        elif tag in _CHROME_TAGS:
+            self._chrome += 1
+        elif tag in _HIDDEN_TAGS:
+            self._hidden += 1
+        in_chrome = self._chrome > 0
+        if tag == "picture":
+            self._in_picture, self._picture_has_img, self._picture_in_chrome = True, False, in_chrome
+        elif in_chrome:
+            return  # 枠の中の画像は本文の証拠にならない（ヘッダーのロゴ 1 個で、短い記事を画像ロックにしない）
+        elif tag == "source" and self._in_picture:
+            self._add_url((a.get("srcset") or "").split(",")[0])
+        elif tag == "img":
+            width, height = _pixel_size(a.get("width")), _pixel_size(a.get("height"))
+            tracking = any(n is not None and n <= _TRACKING_PIXEL_MAX for n in (width, height))
+            icon = width is not None and height is not None and width < _ICON_MAX and height < _ICON_MAX
+            if tracking or icon or self._decorative(a):
+                return
+            self.counts["img"] += 1
+            self._picture_has_img = self._picture_has_img or self._in_picture
+            self._add_url(a.get("src") or a.get("data-src") or (a.get("srcset") or "").split(",")[0])
+        elif tag == "canvas":
+            self.counts["canvas"] += 1
+        elif tag == "object" and (a.get("type") or "").lower().startswith("image/"):
+            self.counts["object"] += 1
+            self._add_url(a.get("data"))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _CHROME_TAGS:
+            self._chrome = max(0, self._chrome - 1)
+        elif tag in _HIDDEN_TAGS:
+            self._hidden = max(0, self._hidden - 1)
+        elif tag == "picture":
+            if self._in_picture and not self._picture_has_img and not self._picture_in_chrome:
+                self.counts["picture"] += 1  # img を持たない picture は、source だけが画像
+            self._in_picture = False
+
+    def handle_data(self, data: str) -> None:
+        if not self._chrome and not self._hidden:
+            self.body_chars += sum(1 for c in data if not c.isspace())
+
+
+def inspect_html_images(html_text: str, base_url: str) -> dict:
+    """HTML の本文に使われていそうな画像と、枠を除いた本文の文字数を数える。
+
+    本文の文字が少ないページが、画像に文字を入れたものか見分けるため。
+    数えるのは img（追跡用の 1px・40px 未満のアイコン・ロゴなどを名乗る飾りを除く）・picture・canvas・
+    type が image/ の object。nav・header・footer の中の画像は数えない。
+    戻り値は {"content_image_count": 合計, "counts": 種類別, "image_urls": 最大10件の http(s) の絶対 URL,
+    "body_text_chars": nav・header・footer・script・style の外の、空白を除いた文字数}。
+    body_text_chars は、ナビのリンクの URL で文字数だけ満たしたページの偽の OK を防ぐのに使う（content_problem）。
+    画像の URL は記録に残すだけで、取りに行かない（呼び手が「ビジョンで見る」ときに選ぶ）。
+    """
+    parser = _ImageInspector(base_url)
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except (ValueError, AssertionError, RecursionError):
+        pass  # 壊れた HTML でも、そこまでに数えた分は使う
+    return {"content_image_count": sum(parser.counts.values()), "counts": dict(parser.counts),
+            "image_urls": list(parser.urls), "body_text_chars": parser.body_chars}
+
+
+def _note_pdf_state(meta: dict | None, state: str) -> None:
+    """PDF がどこまで進んだかを meta に残す。取得の記録（fetch-log.jsonl）の pdf_state になる。
+
+    binary_saved（PDF の本体を保存した）→ text_available（本文を取り出せた）→
+    page_index_available（ページ索引 <名前>.pages.json を書いた）の順に進む。
+    """
+    if meta is not None:
+        meta["pdf_state"] = state
+
+
+def _pdf_page_extras(saved: Path, kept: Path, text: str, meta: dict | None) -> tuple[Path, ...]:
+    """検査に通った PDF の本文から、ページ索引のファイルを作って返す。索引が作れなければ空。
+
+    索引は .txt と別のファイルに置く。.txt の中身（と行番号）は変えない。
+    """
+    if saved.suffix != ".pdf":
+        return ()
+    _note_pdf_state(meta, "text_available")
+    index = build_pdf_page_index(text, kept.name)
+    if index is None:
+        return ()
+    sidecar = kept.with_name(f"{kept.stem}{_core.PAGES_INDEX_SUFFIX}")
+    sidecar.write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline=SOURCE_NEWLINE)
+    _note_pdf_state(meta, "page_index_available")
+    return (sidecar,)
+
+
+def _discard(saved: Path | None, kept: Path | None) -> None:
+    """取りかけの原文と、その付属のページ索引を消す。"""
+    for p in (saved, kept):
+        if p is not None:
+            p.unlink(missing_ok=True)
+            p.with_name(f"{p.stem}{_core.PAGES_INDEX_SUFFIX}").unlink(missing_ok=True)
+
+
+def _inspect_response_images(body: bytes, ctype: str, url: str) -> dict | None:
+    """取ってきた HTML の画像を数える。読めなくても取得は止めない（None）。"""
+    try:
+        return inspect_html_images(decode_text(body, ctype), url)
+    except Exception:
+        return None
 
 
 # HAL の記録ページのパス。ID は「ポータル名-数字」（hal-01234567・inria-00123456・tel-01234567）で、
@@ -1793,19 +2182,18 @@ def _try_hal_document(
     kept = saved.with_suffix(".txt")
     try:
         saved.write_bytes(body)
+        _note_pdf_state(meta, "binary_saved")
         text = pdf_to_text(saved)
         if len(text.strip()) < 200:
             text, _ = ocr_if_longer(saved, text)
     except Exception:
-        for p in (saved, kept):
-            p.unlink(missing_ok=True)
+        _discard(saved, kept)
         return None
     prob_kind, _ = content_problem(text, is_pdf=True)
     if prob_kind is not None:
-        for p in (saved, kept):
-            p.unlink(missing_ok=True)
+        _discard(saved, kept)
         return None
-    final = save_verified(saved, kept, destination)
+    final = save_verified(saved, kept, destination, extras=_pdf_page_extras(saved, kept, text, meta))
     if meta is not None:
         meta["via"] = "hal-document"
         meta["resolved_url"] = doc_url
@@ -1862,6 +2250,7 @@ def _try_oa_fallback(
                 is_pdf = True
                 saved = sources / f"{name}.pdf"
                 saved.write_bytes(body)
+                _note_pdf_state(meta, "binary_saved")
                 text = pdf_to_text(saved)
                 kept = saved.with_suffix(".txt")
                 if len(text.strip()) < 200:
@@ -1872,23 +2261,136 @@ def _try_oa_fallback(
             else:
                 continue
         except Exception:
-            for p in (saved, kept):
-                if p is not None:
-                    p.unlink(missing_ok=True)
+            _discard(saved, kept)
             continue
 
         prob_kind, _ = content_problem(text, is_pdf=is_pdf)
         if prob_kind is None and saved is not None and kept is not None:
-            final = save_verified(saved, kept, destination)
+            if not is_pdf and meta is not None:
+                meta.pop("pdf_state", None)  # 最初の PDF が使えず、別の形式で取れた
+            final = save_verified(saved, kept, destination, extras=_pdf_page_extras(saved, kept, text, meta))
             if meta is not None:
                 meta["via"] = via_label
                 meta["resolved_url"] = cand_url
             print(f"OK\t{name}\t{final}\t{len(text)}\t{first_line(text)}")
             return 0
-        for p in (saved, kept):
-            if p is not None:
-                p.unlink(missing_ok=True)
+        _discard(saved, kept)
     return None
+
+
+_WAYBACK_SNAPSHOT_PATH = re.compile(r"/web/[0-9]{14}id_/")
+
+
+def _wayback_host_port_ok(url: str, hosts: frozenset[str]) -> urllib.parse.SplitResult | None:
+    """URL が http(s) で、ホストが hosts のどれかで、資格情報とふつうでないポートを持たないとき、その分解を返す。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme.lower() not in ("http", "https") or (parts.hostname or "").lower() not in hosts
+            or parts.username or parts.password or port not in (None, 80, 443)):
+        return None
+    return parts
+
+
+def _is_wayback_api_url(url: str) -> bool:
+    """Wayback の問い合わせ API（archive.org/wayback/available）の転送先として許す URL か。"""
+    parts = _wayback_host_port_ok(url, frozenset({"archive.org", "web.archive.org"}))
+    return parts is not None and parts.path.startswith("/wayback/available")
+
+
+def _is_wayback_snapshot_url(url: str) -> bool:
+    """web.archive.org の保存版（/web/<14桁の時刻>id_/）の URL か。本体の転送先と最終の URL に当てる。"""
+    parts = _wayback_host_port_ok(url, frozenset({"web.archive.org"}))
+    return parts is not None and _WAYBACK_SNAPSHOT_PATH.match(parts.path) is not None
+
+
+def _try_wayback_fallback(
+    sources: Path,
+    name: str,
+    original_url: str,
+    destination: Path,
+    *,
+    meta: dict | None = None,
+) -> int | None:
+    """404・410 で取れなかった URL を、Internet Archive の保存版から取り直す（--wayback を付けたときだけ）。
+
+    保存版は元のページと同じものとは限らない。時刻（wayback_timestamp）と取得元（resolved_url）を記録に残し、
+    出典（origin）は元の URL のままにする。取得は問い合わせも本体も 10 秒・再試行なしで、遅ければ諦める。
+    本体は加工なしの raw 版（URL の時刻のあとに id_）を取る。壁・短すぎ・文字化け・画像ロックは、通常の取得と同じ検査で落とす。
+    問い合わせと本体を合わせた待ち時間の上限が WAYBACK_TIMEOUT_SECONDS（1 つの期限を 2 回の通信で分け合う）。
+    本体の転送先と最終の URL は web.archive.org の保存版（/web/<14桁>id_/）に限る。保存版の URL が
+    別のサーバーへ転送すると、そのサーバーの現在のページを、保存版として原文に残してしまうため。
+    """
+    deadline = time.monotonic() + WAYBACK_TIMEOUT_SECONDS
+    api = WAYBACK_AVAILABLE.format(urllib.parse.quote(original_url, safe=""))
+    try:
+        body, _ = download(api, retries=0, deadline_seconds=max(0.1, deadline - time.monotonic()),
+                           redirect_guard=_is_wayback_api_url)
+        closest = json.loads(body.decode("utf-8", errors="replace"))["archived_snapshots"]["closest"]
+    except Exception:  # 保存版が無い・応答が壊れている・遅い、はどれも「取れない」
+        return None
+    if not isinstance(closest, dict) or closest.get("available") is not True:
+        return None
+    timestamp = closest.get("timestamp")
+    if not isinstance(timestamp, str) or not re.fullmatch(r"[0-9]{14}", timestamp):
+        return None
+    snap_url = WAYBACK_SNAPSHOT.format(timestamp, original_url)
+    if url_problem(snap_url):
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return None  # 問い合わせで期限を使い切った
+    final_urls: list[str] = []
+    try:
+        body, ctype = download(snap_url, retries=0, deadline_seconds=left,
+                               redirect_guard=_is_wayback_snapshot_url, final_url_out=final_urls)
+    except Exception:
+        return None
+    # 最終の URL が分からないとき（通信の層が答えなかったとき）も、保存版だと確認できないため採らない
+    if not final_urls or not _is_wayback_snapshot_url(final_urls[-1]):
+        return None
+    if not body.strip():
+        return None
+    ctype = ctype.lower()
+    saved: Path | None = None
+    kept: Path | None = None
+    text = ""
+    is_pdf = False
+    images: dict | None = None
+    try:
+        if body[:5] == b"%PDF-":
+            is_pdf = True
+            saved = sources / f"{name}.pdf"
+            saved.write_bytes(body)
+            _note_pdf_state(meta, "binary_saved")
+            text = pdf_to_text(saved)
+            kept = saved.with_suffix(".txt")
+            if len(text.strip()) < 200:
+                text, _ = ocr_if_longer(saved, text)
+        elif "html" in ctype or body.lstrip()[:1] == b"<":
+            kept = saved = sources / f"{name}.md"
+            text = html_to_md(original_url, kept, body, ctype)
+            images = _inspect_response_images(body, ctype, original_url)
+        else:
+            return None
+    except Exception:
+        _discard(saved, kept)
+        return None
+    prob_kind, _ = content_problem(text, is_pdf=is_pdf, html_images=images)
+    if prob_kind is not None or saved is None or kept is None:
+        _discard(saved, kept)
+        if meta is not None and not is_pdf:
+            meta.pop("pdf_state", None)
+        return None
+    final = save_verified(saved, kept, destination, extras=_pdf_page_extras(saved, kept, text, meta))
+    if meta is not None:
+        meta["via"] = "wayback"
+        meta["resolved_url"] = snap_url
+        meta["wayback_timestamp"] = timestamp
+    print(f"OK\t{name}\t{final}\t{len(text)}\t{first_line(text)}")
+    return 0
 
 
 def fetch_source(
@@ -1898,9 +2400,13 @@ def fetch_source(
     destination: Path,
     *,
     allow_fallback: bool = True,
+    allow_wayback: bool = False,
     meta: dict | None = None,
 ) -> int:
-    """sources は今回の取得専用の一時置き場。取得・変換・検査中は保存済みの原文に触れない。"""
+    """sources は今回の取得専用の一時フォルダ。取得・変換・検査中は保存済みの原文に触れない。
+
+    allow_wayback が真で、本体が HTTP 404・410 だったときだけ、Internet Archive の保存版を取り直す。
+    """
     if not valid_source_name(name):
         print(f"FAIL\t{name!r}\t原文の名前は単一のファイル名にする")
         return 1
@@ -1962,6 +2468,10 @@ def fetch_source(
             oa_res = _try_oa_fallback(sources, name, url, destination, doi=doi, meta=meta)
             if oa_res == 0:
                 return 0
+        # 消えたページ（404・410）に限る。403 や 500 は、保存版を出してもページが消えたとは言えない
+        if allow_wayback and isinstance(e, urllib.error.HTTPError) and e.code in (404, 410) \
+                and _try_wayback_fallback(sources, name, url, destination, meta=meta) == 0:
+            return 0
         print(f"FAIL\t{name}\t{type(e).__name__}: {clean(str(e))}")
         return 1
     if _LAST_RETRIED and meta is not None:
@@ -1969,6 +2479,7 @@ def fetch_source(
     # メディアタイプは大文字と小文字を区別しない。「Text/Plain」で返すサーバーもある
     ctype = ctype.lower()
     ocr_note = ""  # OCR の結果を使わなかった理由。FAIL の理由に添える
+    html_images: dict | None = None  # HTML の本文に使う画像の数え（inspect_html_images）
 
     if not body.strip():
         # 中身の無い 200/202 を返すサーバーがある（Cornell の論文置き場・2026-10-10）。
@@ -1978,6 +2489,7 @@ def fetch_source(
     if body[:5] == b"%PDF-":
         saved = sources / f"{name}.pdf"
         saved.write_bytes(body)
+        _note_pdf_state(meta, "binary_saved")
         text = pdf_to_text(saved)
         kept = saved.with_suffix(".txt")
         if len(text.strip()) < 200 and not arxiv_id(url):
@@ -1995,6 +2507,7 @@ def fetch_source(
         kept = sources / f"{name}.md"
         text = html_to_md(url, kept, body, ctype)
         saved = kept
+        html_images = _inspect_response_images(body, ctype, url)
         # HAL は、ブラウザの名乗りには閲覧用の HTML を、それ以外の名乗りには PDF 本体を返す。
         # 前は ax の取り直しで PDF を受け取っていた。いまは名乗りを変えて自分で頼み直す。
         # ax を使っていたころと同じく、HTML のページには2回頼むことになる
@@ -2004,11 +2517,15 @@ def fetch_source(
             if len(pdf_text.strip()) < 200:
                 pdf_text, _ = ocr_if_longer(pdf, pdf_text)  # 使えなければ HTML の本文が残る
             pdf_floor = MIN_HTML_CHARS if mostly_cjk(pdf_text) else MIN_TEXT_CHARS
-            # PDF の本文が下限に届いたときだけ PDF に切り替える。届かないなら HTML の本文を残す。
-            # 先に HTML を消すと、PDF が文字の層の無い画像だったときに両方を失う（2026-10-20 のレビュー）
-            if len(pdf_text) >= pdf_floor or text.lstrip().startswith("%PDF"):
+            # PDF の本文が下限に届き、文字化けなどの検査にも通ったときだけ PDF に切り替える。
+            # 届かない・化けているなら HTML の本文を残す。
+            # 先に HTML を消すと、PDF が文字の層の無い画像だったときに両方を失う（2026-10-20 のレビュー）。
+            # 下限だけを見ると、文字化けした長い PDF が、読める HTML を消してしまう
+            pdf_usable = len(pdf_text) >= pdf_floor and content_problem(pdf_text, is_pdf=True)[0] is None
+            if pdf_usable or text.lstrip().startswith("%PDF"):
                 kept.unlink(missing_ok=True)
                 saved, text, kept = pdf, pdf_text, pdf.with_suffix(".txt")
+                _note_pdf_state(meta, "binary_saved")
             else:
                 pdf.unlink(missing_ok=True)
                 pdf.with_suffix(".txt").unlink(missing_ok=True)
@@ -2039,22 +2556,23 @@ def fetch_source(
             kept = saved = sources / f"{name}.md"
             trial.replace(kept)
             text = html_text
+            html_images = None  # abs ページの画像は、取り直した HTML 版の本文とは関係が無い
+            if meta is not None:
+                meta.pop("pdf_state", None)  # 最初の PDF は残っていない。.md に PDF の到達点を残さない
         else:
             trial.unlink(missing_ok=True)
 
-    prob_kind, _ = content_problem(text, is_pdf=saved.suffix == ".pdf")
+    prob_kind, _ = content_problem(text, is_pdf=saved.suffix == ".pdf", html_images=html_images)
     if prob_kind is not None and allow_fallback and _try_hal_document(sources, name, url, destination, meta=meta) == 0:
-        for p in (saved, kept):
-            p.unlink(missing_ok=True)
+        _discard(saved, kept)
         return 0
     if prob_kind is not None and allow_fallback and doi:
         oa_res = _try_oa_fallback(sources, name, url, destination, doi=doi, meta=meta)
         if oa_res == 0:
-            for p in (saved, kept):
-                p.unlink(missing_ok=True)
+            _discard(saved, kept)
             return 0
 
-    return verify_and_save(name, text, saved, kept, destination, ocr_note)
+    return verify_and_save(name, text, saved, kept, destination, ocr_note, html_images=html_images, meta=meta)
 
 
 def verify_and_save(
@@ -2066,24 +2584,35 @@ def verify_and_save(
     ocr_note: str = "",
     *,
     short_ok: bool = False,
+    html_images: dict | None = None,
+    meta: dict | None = None,
 ) -> int:
-    """短すぎる本文と壁を FAIL にし、通ったものだけを保存先に移して OK を出す。"""
-    prob_kind, reason = content_problem(text, is_pdf=saved.suffix == ".pdf", short_ok=short_ok)
+    """短すぎる本文・壁・文字化け・画像ロックを FAIL にし、通ったものだけを保存先に移して OK を出す。
+
+    画像ロックと文字化けの FAIL は、meta に fail_kind を残す。画像ロックにはさらに、画像を目で見る
+    引き継ぎ（handoff: vision_required）と画像の URL（image_urls）を残す。呼び手が記録に書く。
+    """
+    is_pdf = saved.suffix == ".pdf"
+    prob_kind, reason = content_problem(text, is_pdf=is_pdf, short_ok=short_ok, html_images=html_images)
     if prob_kind is not None:
-        for p in (saved, kept):
-            p.unlink(missing_ok=True)
+        _discard(saved, kept)
+        if meta is not None and prob_kind in ("image_locked", "garbled"):
+            meta["fail_kind"] = prob_kind
+            if prob_kind == "image_locked":
+                meta["handoff"] = "vision_required"
+                meta["image_urls"] = list((html_images or {}).get("image_urls", []))
         # PDF の文字起こしに要るコマンドが欠けていたなら、短い理由はたいていそれ
-        lacking = missing("pdftotext", "pdftoppm", "tesseract") if saved.suffix == ".pdf" else []
+        lacking = missing("pdftotext", "pdftoppm", "tesseract") if is_pdf and prob_kind != "garbled" else []
         if "pdftotext" in lacking and (has_pdfminer() or has_pdf2txt()):
             lacking.remove("pdftotext")  # 代わりの pdfminer.six で文字の層は読んだ。足りないのは OCR の道具
         if lacking:
             reason += f"。{'・'.join(lacking)} が無い"
-        elif ocr_note and saved.suffix == ".pdf":
+        elif ocr_note and is_pdf:
             reason += f"。{ocr_note}"
         print(f"FAIL\t{name}\t{reason}")
         return 1
 
-    kept = save_verified(saved, kept, destination)
+    kept = save_verified(saved, kept, destination, extras=_pdf_page_extras(saved, kept, text, meta))
     print(f"OK\t{name}\t{kept}\t{len(text)}\t{first_line(text)}")
     return 0
 
@@ -2095,13 +2624,14 @@ class FetchArgs(NamedTuple):
     allow_fallback: bool
     origin: str | None
     published: str | None
+    wayback: bool = False
 
 
 _VALUE_OPTIONS = ("--origin", "--published")
 
 
 def _parse_args(argv: list[str]) -> FetchArgs | None:
-    """位置引数 3 つと、任意の --no-fallback・--origin <値>・--published <値> だけを解釈する。
+    """位置引数 3 つと、任意の --no-fallback・--wayback・--origin <値>・--published <値> だけを解釈する。
 
     -o/tmp/x のようなハイフン始まりの壊れた URL をオプションと誤認させず、url_problem へ渡して FAIL(1) にする。
     argparse を使わないのはこのため。位置引数がちょうど 3 つなら従来どおり全部を位置引数として扱う。
@@ -2111,6 +2641,7 @@ def _parse_args(argv: list[str]) -> FetchArgs | None:
         return FetchArgs(Path(argv[0]), argv[1], argv[2], True, None, None)
     positional: list[str] = []
     allow_fallback = True
+    wayback = False
     values: dict[str, str] = {}
     i = 0
     while i < len(argv):
@@ -2118,6 +2649,8 @@ def _parse_args(argv: list[str]) -> FetchArgs | None:
         flag, eq, inline = arg.partition("=")
         if arg == "--no-fallback" and allow_fallback:
             allow_fallback = False
+        elif arg == "--wayback" and not wayback:
+            wayback = True
         elif flag in _VALUE_OPTIONS:
             if flag in values:
                 return None
@@ -2135,7 +2668,7 @@ def _parse_args(argv: list[str]) -> FetchArgs | None:
         return None
     origin = check_origin(values["--origin"]) if "--origin" in values else None
     published = check_published(values["--published"]) if "--published" in values else None
-    return FetchArgs(Path(positional[0]), positional[1], positional[2], allow_fallback, origin, published)
+    return FetchArgs(Path(positional[0]), positional[1], positional[2], allow_fallback, origin, published, wayback)
 
 
 def main() -> int:
@@ -2148,7 +2681,8 @@ def main() -> int:
     if parsed is None:
         print(__doc__, file=sys.stderr)
         return 2
-    sources, name, url, allow_fallback, origin, published = parsed
+    sources, name, url, allow_fallback, origin, published = parsed[:6]
+    wayback = parsed.wayback
     if not valid_source_name(name):
         print(f"FAIL\t{name!r}\t原文の名前は単一のファイル名にする")
         return 1
@@ -2163,12 +2697,34 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix=".imozuru-fetch-", dir=sources) as tmp, \
                 contextlib.redirect_stdout(buf):
             code = fetch_source(Path(tmp), name, url, sources,
-                                allow_fallback=allow_fallback, meta=meta)
+                                allow_fallback=allow_fallback, allow_wayback=wayback, meta=meta)
     finally:
         sys.stdout.write(buf.getvalue())
+    if meta.get("via") == "wayback" and origin is None:
+        # 保存版の出典は、保存版の URL でなく元の URL。--origin と同じ検査を通し、記録に未検査の文字列を入れない
+        try:
+            origin = check_origin(ascii_url(url))
+        except ValueError:
+            origin = None
     record_fetch(sources, name, url, buf.getvalue(), via=meta.get("via"), resolved_url=meta.get("resolved_url"),
-                 origin=origin, published=published)
+                 origin=origin, published=published, pdf_state=meta.get("pdf_state"),
+                 fail_kind=meta.get("fail_kind"), handoff=meta.get("handoff"), image_urls=meta.get("image_urls"),
+                 wayback_timestamp=meta.get("wayback_timestamp"))
     return code
+
+
+def file_sha256(path: Path) -> str | None:
+    """通常のファイルの SHA-256（16 進）。読めない・通常のファイルでないときは None。"""
+    try:
+        if not path.is_file():
+            return None
+        h = hashlib.sha256()
+        with io.FileIO(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
 
 
 def record_fetch(
@@ -2181,8 +2737,15 @@ def record_fetch(
     resolved_url: str | None = None,
     origin: str | None = None,
     published: str | None = None,
+    pdf_state: str | None = None,
+    fail_kind: str | None = None,
+    handoff: str | None = None,
+    image_urls: list[str] | None = None,
+    wayback_timestamp: str | None = None,
 ) -> None:
-    """最後の OK/FAIL の行を、調べものの置き場の fetch-log.jsonl に1行足す。書けなくても取得の結果は変えない。
+    """最後の OK/FAIL の行を、調べものの置き場の fetch-log.jsonl に1行足す。書けなくても取得の結果は変えない（標準エラーに警告を出す）。
+
+    OK の行には、保存したファイルの sha256 も書く。追記は専用のロックの下で行い、symlink の記録へは書かない。
 
     置き場は sources/ の親。sources/ には原文だけを置く決まりなので、記録は外に出す。
     保存先が sources という名前でないとき（手で別の場所を指したとき）は、親が何か分からないので書かない。
@@ -2196,7 +2759,12 @@ def record_fetch(
     # 時刻はダッシュボードが同じ日の調査を始めた順に並べるのに使う。ファイルの時刻は clone やコピーで変わる
     entry = {"url": url, "name": name, "status": parts[0], "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     if parts[0] == "OK" and len(parts) > 2:
-        entry["file"] = Path(parts[2]).name
+        saved = Path(parts[2])
+        entry["file"] = saved.name
+        # 保存したファイルの内容の鍵。別の URL が同じ名前で上書きしたとき、記録から所有者を取り違えないため（corpus.py）
+        digest = file_sha256(saved if saved.is_file() else sources / saved.name)
+        if digest:
+            entry["sha256"] = digest
     elif len(parts) > 2:
         entry["reason"] = parts[2]
     if via:
@@ -2208,11 +2776,18 @@ def record_fetch(
         entry["origin"] = origin
     if published is not None:
         entry["published"] = published
+    # 次の5つも、あるときだけ書く。PDF の到達点・失敗の種類・画像を目で見る引き継ぎ・Wayback の保存時刻
+    for key, value in (("pdf_state", pdf_state), ("fail_kind", fail_kind), ("handoff", handoff),
+                       ("image_urls", image_urls), ("wayback_timestamp", wayback_timestamp)):
+        if value:
+            entry[key] = value
+    log = sources.parent / "fetch-log.jsonl"
     try:
-        with (sources.parent / "fetch-log.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
+        _core.locked_append_jsonl(log, entry, lock_path=log.with_name(f".{log.name}.lock"))
+    except (OSError, TimeoutError, ValueError) as e:
+        # 記録が書けなくても取得の結果（標準出力の OK/FAIL と終了コード）は変えない。ただし黙らず知らせる
+        # （記録が欠けると、洞察の根拠の URL が保存済みと認められなくなる）
+        print(f"警告: fetch-log.jsonl に記録できなかった（{type(e).__name__}: {clean(str(e))}）", file=sys.stderr)
 
 
 if __name__ == "__main__":

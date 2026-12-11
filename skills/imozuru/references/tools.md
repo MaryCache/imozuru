@@ -9,14 +9,16 @@
 - [fetch.py で取れないときのブラウザ取得手順](#fetchpy-で取れないときのブラウザ取得手順)
 - [chain.py（OpenAlex）の詳細と注意点](#chainpyopenalexの詳細と注意点)
 - [report.py / digest.py / dashboard.py / watch.py](#reportpy--digestpy--dashboardpy--watchpy)
+- [Gear 2・3 のスクリプトの一覧](#gear-23-のスクリプトの一覧)
 
 ---
 
 ## fetch.py の詳細仕様
 
-`scripts/fetch.py <sources_dir> <name> <url> [--no-fallback] [--origin <URL|不明>] [--published <YYYY|YYYY-MM|YYYY-MM-DD|不明>]`: ダウンロードして本物か確かめ、作業用フォルダで検査して通ったものだけを `sources_dir` へ移す。
+`scripts/fetch.py <sources_dir> <name> <url> [--no-fallback] [--wayback] [--origin <URL|不明>] [--published <YYYY|YYYY-MM|YYYY-MM-DD|不明>]`: ダウンロードして本物か確かめ、作業用フォルダで検査して通ったものだけを `sources_dir` へ移す。
 
-- PDF: `.pdf` と `.txt` を保存する（`pdftotext -layout`・poppler か Xpdf。無ければ `pdfminer.six`）。
+- PDF: `.pdf` と `.txt` を保存する（`pdftotext -layout`・poppler か Xpdf。無ければ `pdfminer.six`）。Xpdf の `pdftotext` は日本語などの CID フォントの PDF を文字化けさせるため、`pdfminer.six`（か `pdf2txt.py`）があればそれを先に使い、Xpdf しか無く文字化けを検出した本文は保存せず `FAIL` にする（Issue #28）。
+  - `fetch-log.jsonl` の `pdf_state` は、`binary_saved`（本体を保存）・`text_available`（本文を抽出できた）・`page_index_available`（ページ索引 `<名前>.pages.json` を書いた）の順に進む。`.pages.json` は付属の索引で、原文の本数にも内容ハッシュにも数えない（`dashboard.py` と `_core.py` と `imogui.py` が同じ計算にそろえている）。
   - 文字の層が無い PDF は `pdftoppm` と `tesseract` で OCR する。言語は tesseract の言語データに `jpn`・`jpn_vert` があれば英語に足し、環境変数 `IMOZURU_OCR_LANG` があればそれを使う（海外言語の例: `chi_sim+eng`、`kor+eng`、`deu+eng`、`fra+eng`、`rus+eng`、`ara+eng`）。
   - 読み取りの確信度が低いとき（言語データが合わず意味のない字の列になったとき）と、読めなかったページがあるときは OCR の結果を使わず、理由を添えて `FAIL` する。必要なコマンドが無いときは、足りないコマンドの名前を書いて `FAIL` する。
 - HTML: `.md` を保存する。[ax](https://github.com/yusukebe/ax) があれば ax で、無ければ標準ライブラリで本文を文字にする（見出しや表の形は ax のほうが残る）。取得はいつも `fetch.py` 自身が宛先を確かめながら行い、ax には取ってきた HTML を渡して変換だけさせる。
@@ -25,6 +27,9 @@
 - YouTube: 字幕を `[分:秒] 文` の `.md` で保存する（`yt-dlp`・動画は保存しない）。既定では日本語・英語の手動字幕を先に試し、無ければ動画の元言語（`zh-Hans` のようにサブタグつきでも）の手動字幕、それも無ければ元言語の自動字幕を取る。特定言語を優先したいときは環境変数 `IMOZURU_YT_LANGS`（`zh-Hans,en` のような並び）で指定でき、字幕が複数あればその並び順で選ぶ（`all`・`live_chat` は指定不可）。動画の場所は行番号の代わりに時刻で指す（`sources/x.md [12:34]`）。
 - PMC（`pmc.ncbi.nlm.nih.gov`）: 記事ページは captcha で取れないため、同じ本文を Europe PMC の全文 XML から取り、見出し・段落・図表の説明・文献を1つずつ1行にした `.md` にする（題名と書誌は冒頭の数行。Europe PMC に全文が無ければ `FAIL`）。
 - 一時障害の再試行と公式 OA 補完: 一時障害（HTTP 429・503・504・タイムアウト）は `Retry-After` を尊重して最大2回までジッター付きで再試行する（400・401・403・404 等の恒久エラーは再試行しない）。`--no-fallback` が無ければ、明示的な DOI または PMCID を持つ学術 URL が失敗したときに Europe PMC 検索 API・OpenAlex Works API から DOI・PMCID が完全一致する公開版（JATS 全文 XML・OA PDF・HTML）を取り直す。補完で取得した経路は `fetch-log.jsonl` の `via`・`resolved_url` に残す。
+- `--wayback`（オプトイン）: 本体が HTTP 404・410 のときだけ、Internet Archive の保存されたコピーを取り直す。問い合わせと取得は10秒・再試行なしで、既定では使わない。保存されたコピーは元のページと同じとは限らないため、`fetch-log.jsonl` の `via: wayback`・`resolved_url`・`wayback_timestamp` に取得元と保存時刻を残す。
+- 画像ロック（`image_locked`、Issue #29）: HTML の本文が短く、本文に使う画像があるページは、短すぎる `FAIL` ではなく `image_locked` として `FAIL` にし、`fetch-log.jsonl` に `fail_kind: image_locked`・`handoff: vision_required`・`image_urls` を残す。文字では取れないため、`frontier.py record --outcome image_locked` でユーザー向けの引き継ぎの一覧へ送る。
+- 宛先の許可（環境変数）: `IMOZURU_ALLOW_PRIVATE=1` は手元や内側の宛先を、`IMOZURU_ALLOW_FAKE_IP=1`（PR #26）は Clash・Surge などの Fake-IP が外のドメイン名を引く先の `198.18.0.0/15` を、ユーザーが明示して許すためのものである。後者はドメイン名を引いた結果がその帯域に当たる場合だけで、IP リテラルで書いた宛先は許さない。どちらも**エージェントは自分では設定しない**（`FAIL` の理由に出ても、外すかどうかはユーザーが決める）。
 - FAIL 条件: 404・ログインの要求・ボット確認のページ（日英および中・韓・独・仏・西・葡・露・アラビア語の主要文言を含む）・短すぎる本文は `FAIL`（同じ名前の原文がすでにあれば、そのまま残る）。
   - 短さの下限は PDF が 3,000字、HTML が 1,000字。日本語・中国語・韓国語（ハングル）の字が3割を超える PDF は HTML と同じ 1,000字で判定する。
   - X は本文が取れないため取りに行かず `FAIL` とし、URL と検索役が拾った抜粋を（未確認）で `map.md` に残す。
@@ -81,3 +86,26 @@
 - `scripts/dashboard.py [research_dir] [--runs runs.md]`: 調査の保存先（既定 `~/research`）を走査して、調べものの履歴のページ `index.html` を作る。ホームには区切った理由・原文を取得した媒体・たどった周の数の集計を表示し、左の一覧から各調査の詳細（論点・周・原文・文書へのリンク）を開ける。数字はフォルダの記録から数え、記録の無い所は「記録なし」と出す。文書の欄には、各調査に `insight.html`（洞察レポート。先頭に並ぶ）と `insight.md` があればそれも出し、束（`--bundle`）と配信（`--serve`）の対象にも入る。
 - `scripts/dashboard.py [research_dir] --bundle <dir>`: 履歴のページと各調査の文書（洞察レポート `insight.html`・`insight.md`、詳細レポート、抜き書き、`map.md`、`log.md`）だけを `<dir>` に写す。原文（`sources/`）は写さない。入れたファイルの一覧を出す。出力した束（バンドル）には原文からの引用が入るため、公開の場所へは置かない。スマホで見る載せ方は検討中（下書き）。
 - `scripts/watch.py add|list|check`: RSS / Atom フィードを監視し、前回からの新着を出す。検索を使わないため費用はかからず結果も揺れない。`DOCTYPE`・`ENTITY` を含むフィードは安全のため読まない。フィードの指定先（URL 等）にタブや改行が含まれる場合は追加しない。
+
+---
+
+## Gear 2・3 のスクリプトの一覧
+
+Gear 1 は上の6本だけで進む。次の表のスクリプトは、昇格したときに読む `references/gear2.md`・`references/gear3.md` に実コマンドの手順があり、引数は各スクリプトの `--help` と一致させている。
+
+| スクリプト | サブコマンド | 手順の文書 |
+|---|---|---|
+| `scripts/corpus.py` | `rebuild`・`states` | `references/gear2.md` |
+| `scripts/jobs.py` | `init`・`commit`・`read`・`list` | `references/gear2.md` |
+| `scripts/frontier.py` | `init`・`next`・`lease`・`record`・`gen`・`thaw`・`entity`・`issue`・`escalate`・`probe`・`brief` | `references/gear2.md` |
+| `scripts/adapter.py` | `init-config`・`status`・`resume`（Gear 2）、`audit-external`（Gear 3） | `references/gear2.md`・`references/gear3.md` |
+| `scripts/ledger.py` | `init`・`add-fact`・`tombstone-fact`・`add-derived`・`tombstone-derived`・`add-prediction`・`add-assumption`・`add-rival`・`verify` | `references/gear3.md` |
+| `scripts/article.py` | `check`・`compile` | `references/gear3.md` |
+| `scripts/experiment.py` | `approve`・`run-t0`・`run-t1`・`run-t2`・`verify` | `references/gear3.md` |
+| `scripts/audit.py` | `premise`・`pack`・`verify-pack`・`blind-generate`・`blind-grade`・`open-test`・`verdict` | `references/gear3.md` |
+| `scripts/view.py` | `build` | `references/gear3.md` |
+| `scripts/premises_watch.py` | `propose`・`approve`・`reject`・`pause`・`list`・`check`・`escalate`・`dismiss` | `references/gear3.md` |
+
+- `scripts/_core.py` は、宛先の検査・出典の正規化・引用の照合・`sources/` のハッシュ・原子的な書き込みを集めた共通部品で、コマンドではない。段階ロードの上限 `DOC_BUDGETS` とギアごとのゲートの上限 `GEAR_GATE_CAPS`・`GEAR_GATES` もここにあり、`tests/test_docs.py` が文書の大きさを数える。
+- 終了コードは、多くのスクリプトで 0 が成功、1 が検査か入力の失敗、2 が引数の使い方の誤りである。`frontier.py` と `adapter.py` の 3 は「決まりにより断った」、`experiment.py` の 3 は T1 の承認が無いこと、4 は T2 の隔離が無いことを表す。
+- `IMOZURU_ALLOW_PRIVATE=1` と `IMOZURU_ALLOW_FAKE_IP=1` は、上の `fetch.py` の節のとおりユーザーだけが設定し、エージェントは自分では設定しない。

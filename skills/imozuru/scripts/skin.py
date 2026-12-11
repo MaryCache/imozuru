@@ -88,6 +88,7 @@ def lang_attr(text: str, lang: str | None = None) -> str:
 # 紙の上の役割は文書の明るい組（DOC_LIGHT）。コルクの上に直接置く字（ページの末尾）は on-cork
 SKIN_VARS = (palette.css_vars(palette.DOC_LIGHT)
              + palette.css_vars({"cork": "cork", "umbra": "umbra", "glass": "glass", "brass": "brass",
+                                 "brass-dark": "brass-dark", "beni": "beni",
                                  "pin-dark": "walnut-2", "on-cork": "ivory-5"}))
 
 CSS = """
@@ -191,7 +192,7 @@ CSS += PRINT_CSS
 # 印刷の直前に、選んでいる編の文の根拠（details.s）・問いの答え（details.ans）・洞察レポートの注の引用（ol.notes の details）を開き、刷り終えたら元に戻す。
 # 紙では押して開けないので、根拠の引用は文のすぐ下に出しておく。原文の前後や検索の全件は閉じたまま（長すぎる）
 PRINT_JS = ("(function(){var opened=[];addEventListener('beforeprint',function(){"
-            "document.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.notes>li>details:not([open])').forEach(function(d){d.open=true;opened.push(d)})});"
+            "document.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.notes>li>details:not([open]),details.level:not([open]),details.sq:not([open]),details.threat:not([open]),details.banner-disclosures:not([open])').forEach(function(d){d.open=true;opened.push(d)})});"
             "addEventListener('afterprint',function(){opened.forEach(function(d){d.open=false});opened=[]})})();")
 
 
@@ -209,10 +210,24 @@ _AUTOLINK_OR_URL_RE = re.compile(rf"&lt;({_URL_BODY})&gt;|({_URL_BODY})")
 
 
 def _safe_url(u: str) -> str | None:
+    """escape 済みの URL が、絶対の http(s) リンクとして安全なときだけ、そのまま返す。
+
+    Why: scheme だけを見ると `http:../../index.html` のような相対遷移 URL（ホスト無し）が通り、
+    ページ内の相対リンクになる。ホスト必須・資格情報禁止・制御文字禁止まで見る。
+    """
     try:
-        return u if urlsplit(html.unescape(u)).scheme in ("http", "https") else None
+        raw = html.unescape(u)
+        parts = urlsplit(raw)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        if parts.username is not None or parts.password is not None:
+            return None
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+            return None
+        parts.port  # 範囲外・数字でないポートは ValueError になる
     except ValueError:
         return None
+    return u
 
 
 def inline(text: str) -> str:
@@ -236,8 +251,24 @@ def inline(text: str) -> str:
         return f'<a href="{url}" target="_blank" rel="noopener noreferrer">{url}</a>'
     parts = re.split(r"(<a [^>]*>.*?</a>)", out)
     out = "".join(p if p.startswith("<a ") else _AUTOLINK_OR_URL_RE.sub(autolink, p) for p in parts)
-    out = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", out)
-    return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], out)
+
+    def strong(t: str) -> str:
+        return re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", t)
+
+    # Why: 太字の置換が href の中（https://example.com/**path など）を壊さないよう、リンクは開きタグを退避し、
+    # 強調はリンクの表示文字だけに当てる
+    def keep_anchor(m):
+        # URL そのものを表示しているリンク（囲みの無い URL）は、表示文字も強調しない
+        bare = m.group(1).startswith('<a href="' + m.group(2) + '"')
+        codes.append(f"{m.group(1)}{m.group(2) if bare else strong(m.group(2))}</a>")
+        return f"\x00{len(codes) - 1}\x00"
+    out = re.sub(r"(<a [^>]*>)(.*?)</a>", keep_anchor, out)
+    out = strong(out)
+
+    # 退避した断片は、それより前の断片の目印を含みうる。再帰して全部戻す
+    def restore(t: str) -> str:
+        return re.sub(r"\x00(\d+)\x00", lambda m: restore(codes[int(m.group(1))]), t)
+    return restore(out)
 
 
 def _table(rows: list[str]) -> str:

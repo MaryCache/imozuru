@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "imozuru",
-      "description": "知らない分野を、原文にたどりつくまで芋づる式に掘るスキル",
+      "description": "知らない分野を原文にたどりつくまで芋づる式に掘るスキル imozuru と、集めた原文から検証済みの洞察と知識の地図を組む相棒スキル imogui",
       "author": {
         "name": "MaryCache"
       },

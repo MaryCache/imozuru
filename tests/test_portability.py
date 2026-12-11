@@ -35,12 +35,38 @@ def load(name):
 fetch = load("fetch")
 watch = load("watch")
 # テストの宛先（example.test と手元の小さなサーバー）を、インターネット上の宛先に引けたことにする。
-# 接続時もこの resolve で引いた IP を確かめ、下の _dial で手元のサーバーにつなぐ
-fetch.resolve = watch.resolve = lambda host: {"93.184.215.14"}
-# _pinned_connection は引いた IP へじかにつなぐので、見せかけの IP は手元のサーバーへ回す
+# 接続時もこの resolve で引いた IP を確かめ、_dial で見せかけの IP を手元のサーバーへ回す。
+# 差し替えは、使うクラスの setUpClass から tearDownClass の間だけ（import しただけで他の試験の名前引きを書き換えない）
 import socket as _socket
-fetch._dial = watch._dial = lambda ip, port, timeout, src: _socket.create_connection(
-    ("127.0.0.1" if ip == "93.184.215.14" else ip, port), timeout, src)
+
+PUBLIC_LOOKING_IP = "93.184.215.14"
+
+
+def _resolve_as_public(host):
+    return [PUBLIC_LOOKING_IP]  # fetch.resolve・watch.resolve と同じ list[str] を返す
+
+
+def _dial_to_loopback(ip, port, timeout, source_address):
+    return _socket.create_connection(("127.0.0.1" if ip == PUBLIC_LOOKING_IP else ip, port), timeout, source_address)
+
+
+class PublicLookingNetworkMixin:
+    """setUpClass で fetch・watch の名前引きと接続を手元のサーバー向けに差し替え、tearDownClass で戻す。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._network_patches = [patch.object(module, name, replacement)
+                                for module in (fetch, watch)
+                                for name, replacement in (("resolve", _resolve_as_public), ("_dial", _dial_to_loopback))]
+        for started in cls._network_patches:
+            started.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for started in reversed(cls._network_patches):
+            started.stop()
+        super().tearDownClass()
 
 
 def omitted_encoding_calls(scripts_dir):
@@ -190,7 +216,10 @@ class PdfToTextTests(unittest.TestCase):
                 pdf.with_suffix(".txt").write_bytes("Schizophrénie\n".encode("utf-8"))
                 return subprocess.CompletedProcess(args, 0)  # None は時間切れの意味になる
 
+            # 本文が短いと別の抽出器でも読み直す。run_tool の偽物が pdfminer.six の有無の確認にも「成功」と答えるため、
+            # 読み直しに回らないよう pdfminer.six は無い扱いにし、この試験が見る最後の呼び出しを pdftotext のままにする
             with patch.object(fetch, "missing", return_value=[]), \
+                    patch.object(fetch, "has_pdfminer", return_value=False), \
                     patch.object(fetch, "run_tool", side_effect=fake_run) as run:
                 text = fetch.pdf_to_text(pdf)
         args = run.call_args.args[0]
@@ -287,7 +316,7 @@ def _redirect_request_310(original):
     return redirect_request
 
 
-class Redirect308Tests(unittest.TestCase):
+class Redirect308Tests(PublicLookingNetworkMixin, unittest.TestCase):
     def setUp(self):
         self.server = http.server.HTTPServer(("127.0.0.1", 0), _Redirects)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -317,7 +346,7 @@ class Redirect308Tests(unittest.TestCase):
         self.assertEqual(body, b"moved here")
 
 
-class DecodeTextTests(unittest.TestCase):
+class DecodeTextTests(PublicLookingNetworkMixin, unittest.TestCase):
     """Shift_JIS の記事を UTF-8 として読んで中身が U+FFFD になった（pju-hoge さんのフォーク）。"""
 
     TEXT = "日本語の記事。①髙橋さんの話"  # ①・髙 は Shift_JIS に無く cp932 にある
@@ -360,7 +389,7 @@ class DecodeTextTests(unittest.TestCase):
         self.assertNotIn("�", saved)
 
 
-class MissingCommandTests(unittest.TestCase):
+class MissingCommandTests(PublicLookingNetworkMixin, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

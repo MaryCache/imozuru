@@ -270,7 +270,8 @@ class IngestProvenanceTests(unittest.TestCase):
     def test_file_mode_without_the_options_keeps_the_legacy_log_shape(self):
         code, _, _ = self.run_ingest("--file", str(self.note), "--name", "note", "--short-ok")
         self.assertEqual(code, 0)
-        self.assertEqual(sorted(self.log()[0]), ["at", "file", "name", "status", "url", "via"])
+        # sha256 は保存したファイルの鍵。出典・公開日の欄だけが、指定しないと増えない
+        self.assertEqual(sorted(self.log()[0]), ["at", "file", "name", "sha256", "status", "url", "via"])
 
     def test_bad_cli_values_exit_2_and_save_nothing(self):
         for extra in (["--origin", "javascript:alert(1)"], ["--origin", "file:///etc/passwd"],

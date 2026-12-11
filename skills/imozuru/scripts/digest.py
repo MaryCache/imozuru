@@ -42,6 +42,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _core  # noqa: E402  URL の鍵は chain.py・corpus.py と同じ関数で作る
 import report  # noqa: E402  照合と引用の描画は抜き書きと同じものを使う
 import skin  # noqa: E402  見た目（コルク板と象牙の紙）は抜き書き・ダッシュボードと共通
 
@@ -57,9 +58,9 @@ LEVELS = (("lv1", "Lv1", "前提知識が無い人向け"),
 def append_records(topic: Path, records: list[dict]) -> int:
     """検索の記録を queries.jsonl の末尾に足す。足した件数を返す。"""
     topic.mkdir(parents=True, exist_ok=True)
-    with (topic / QUERIES).open("a", encoding="utf-8") as f:
-        for r in records:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    # 複数のプロセス（chain.py の --log と digest.py add）が同時に追加しても、行が混ざらないようロックの下で書く。
+    # symlink の queries.jsonl には書かない（OSError）
+    _core.locked_append_jsonl_batch(topic / QUERIES, records)
     return len(records)
 
 
@@ -115,23 +116,39 @@ def normalize_deadends(raw, query: str) -> list[dict]:
 
 
 def url_key(url: str) -> str:
-    """照合用に URL をそろえる。http と https、www、末尾の /、#以降の違いは同じものとして扱う。"""
-    try:
-        p = urlsplit(url.strip())
-    except ValueError:
-        return url.strip()
-    host = (p.hostname or "").lower().removeprefix("www.")
-    path = p.path.rstrip("/")
-    return f"{host}{path}" + (f"?{p.query}" if p.query else "")
+    """照合用に URL をそろえる。_core.normalize_url_key に任せる（chain.py・corpus.py と同じ鍵になる）。
+
+    http と https、www、既定ポート、末尾の /、#以降、追跡用パラメータ、arXiv の abs／pdf／バージョン、DOI の URL の違いは
+    同じものとして扱う。読めない値は、前後の空白を外した文字列のまま返して落とさない。
+    """
+    return _core.normalize_url_key(url, strict=False)
 
 
 def load_jsonl(path: Path) -> list[dict]:
+    """JSONL のオブジェクトの行を読む。壊れた行（JSON でない・UTF-8 でない・オブジェクトでない）は飛ばす。
+
+    追記の途中で落ちた半端な 1 行や、手で直したときの誤りで、記録の全体を読めなくしないため。
+    飛ばした行の番号は標準エラーへ知らせる（黙って捨てない）。
+    """
     if not path.is_file():
         return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            rows.append(json.loads(line))
+    skipped: list[int] = []
+    for number, raw in enumerate(path.read_bytes().split(b"\n"), start=1):
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw.rstrip(b"\r").decode("utf-8"))
+        except ValueError:  # JSON の誤りも UnicodeDecodeError も ValueError の仲間
+            skipped.append(number)
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+        else:
+            skipped.append(number)
+    if skipped:
+        shown = ",".join(map(str, skipped[:10])) + ("…" if len(skipped) > 10 else "")
+        print(f"警告: {path.name} の {len(skipped)} 行を読めず飛ばした（行 {shown}）", file=sys.stderr)
     return rows
 
 

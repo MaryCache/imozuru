@@ -68,5 +68,30 @@ class MarkdownTests(unittest.TestCase):
         self.assertIn('href="https://example.test/"', evil)
 
 
+    def test_links_need_a_host_and_no_credentials_or_control_characters(self):
+        for url in ("http:../../index.html", "https:///path", "https://user:pw@example.test/", "https://user@example.test/",
+                    "https://example.test/a\x01b", "https://example.test:99999/x"):
+            for text in (f"[資料]({url})", url):
+                with self.subTest(text=text):
+                    self.assertNotIn("<a ", skin.md_html(text))
+        self.assertIn('<a href="https://example.test/ok"', skin.md_html("[資料](https://example.test/ok)"))
+
+    def test_bold_markers_inside_url_do_not_break_the_href(self):
+        wayback = "https://web.archive.org/web/*/https://example.com/**"
+        for text in (f"[保存]({wayback})", wayback, "[a **b**](https://example.com/**path)"):
+            with self.subTest(text=text):
+                page = skin.md_html(text)
+                self.assertNotIn('href="https://example.com/<strong>', page)
+                self.assertNotIn("<strong>path", page)
+                self.assertEqual(page.count("<a "), 1)
+        self.assertIn('href="https://example.com/**path"', skin.md_html("[a **b**](https://example.com/**path)"))
+        self.assertIn(">a <strong>b</strong></a>", skin.md_html("[a **b**](https://example.com/**path)"))
+        self.assertEqual(skin.md_html("**強調** と `code`"), "<p><strong>強調</strong> と <code>code</code></p>")
+
+    def test_print_script_opens_view_html_details(self):
+        for selector in ("details.level", "details.sq", "details.threat"):
+            self.assertIn(selector, skin.PRINT_JS)
+
+
 if __name__ == "__main__":
     unittest.main()

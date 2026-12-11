@@ -178,7 +178,7 @@ class FetchPreservationTests(unittest.TestCase):
         """名乗りを変えて取れた PDF が文字の層の無い画像なら、HTML の本文を残す。"""
         def download(url, user_agent=fetch.BROWSER_UA):
             return (b"%PDF-1.4\nscan", "application/pdf") if user_agent == fetch.PLAIN_UA \
-                else (b"<html>page</html>", "text/html")
+                else (("<html><body><main><p>" + "Article body. " * 200 + "</p></main></body></html>").encode(), "text/html")
 
         with patch.object(fetch, "download", side_effect=download), \
                 patch.object(fetch, "html_to_md", side_effect=self.markdown("Article body. " * 200)), \

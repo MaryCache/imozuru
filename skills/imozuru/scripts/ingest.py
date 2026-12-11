@@ -220,6 +220,7 @@ def ingest_file(
     sources_dir.mkdir(parents=True, exist_ok=True)
     buf = io.StringIO()
     ocr_note = ""
+    meta: dict = {}  # PDF がどこまで進んだか（pdf_state）を fetch.verify_and_save から受け取る
     try:
         with tempfile.TemporaryDirectory(prefix=".imozuru-ingest-", dir=sources_dir) as tmp, \
                 contextlib.redirect_stdout(buf):
@@ -231,21 +232,29 @@ def ingest_file(
                 else:
                     saved = work / f"{effective_name}.pdf"
                     saved.write_bytes(data)
+                    meta["pdf_state"] = "binary_saved"
                     text = fetch.pdf_to_text(saved)
                     kept = saved.with_suffix(".txt")
                     if len(text.strip()) < 200:
                         text, ocr_note = fetch.ocr_if_longer(saved, text)
+                    # ページ区切り（\f）があれば、検査を通ったあと <名前>.pages.json も一緒に sources/ へ移る
                     code = fetch.verify_and_save(
-                        effective_name, text, saved, kept, sources_dir, ocr_note, short_ok=effective_short_ok
+                        effective_name, text, saved, kept, sources_dir, ocr_note,
+                        short_ok=effective_short_ok, meta=meta
                     )
             elif ext in {".html", ".htm"}:
                 decoded = fetch.decode_text(data, "text/html")
                 if not effective_url:
                     effective_url = _extract_url_from_html(decoded)
                 kept = saved = work / f"{effective_name}.md"
-                text = fetch.html_to_md(effective_url or "https://local.invalid/", kept, body=data, ctype="text/html")
+                base_url = effective_url or "https://local.invalid/"
+                text = fetch.html_to_md(base_url, kept, body=data, ctype="text/html")
+                # 本文が画像に入っているページ（画像ロック）と、ナビの文字で嵩増しされたページを、fetch.py と同じ検査で見分ける。
+                # 検査できなくても取り込みは止めない（画像の数えが無いだけの、従来どおりの判定になる）
+                images = fetch._inspect_response_images(data, "text/html", base_url)  # 中で inspect_html_images を呼ぶ
                 code = fetch.verify_and_save(
-                    effective_name, text, saved, kept, sources_dir, short_ok=effective_short_ok
+                    effective_name, text, saved, kept, sources_dir, short_ok=effective_short_ok,
+                    html_images=images, meta=meta
                 )
             else:
                 text = fetch.decode_text(data).replace("\r\n", "\n").replace("\r", "\n")
@@ -260,7 +269,9 @@ def ingest_file(
         sys.stdout.write(buf.getvalue())
 
     fetch.record_fetch(sources_dir, effective_name, effective_url, buf.getvalue(), via="user-browser",
-                       origin=effective_origin, published=effective_published)
+                       origin=effective_origin, published=effective_published,
+                       pdf_state=meta.get("pdf_state"), fail_kind=meta.get("fail_kind"),
+                       handoff=meta.get("handoff"), image_urls=meta.get("image_urls"))
 
     if code == 0 and move_processed:
         dest_dir = src_path.parent / "_processed"

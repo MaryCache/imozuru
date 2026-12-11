@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import palette  # noqa: E402
 from palette import THEMES  # noqa: E402
 import skin  # noqa: E402  文書（md の表示）の見た目
+import _core  # noqa: E402  原文の本数とハッシュは imogui との食い違いを避けるため1か所で数える
 
 esc = lambda s: html.escape(str(s), quote=True)  # noqa: E731
 
@@ -64,8 +65,8 @@ URL = re.compile(r"https?://[^\s|)>\]]+")
 # 日本語のフォルダ名を残しつつ、CSS の構文になる文字を一覧に入れない（2026-10-22 脆弱性レビュー）
 SLUG = re.compile(r"[\w-]{1,120}")
 INSIGHTS_DIRNAME = "insights"
-# imogui.py が insight.html の <head> に埋め込む原文スナップショット（単一: v1、横断: v2）
-SNAPSHOT_META = re.compile(r'<meta\s+name="imogui-sources-snapshot"\s+content="v1:(\d+):([0-9a-f]{16})"\s*/?>')
+# imogui.py が insight.html の、view.py が view.html・view-audit.html の <head> に埋め込む原文スナップショット（単一: v1、横断: v2）
+SNAPSHOT_META = re.compile(r'<meta\s+name="(?:imogui|imozuru)-sources-snapshot"\s+content="v1:(\d+):([0-9a-f]{16})"\s*/?>')
 SNAPSHOT_V2_META = re.compile(r'<meta\s+name="imogui-sources-snapshot"\s+content="v2:(\d+):(\d+):([0-9a-f]{16})"\s*/?>')
 TOPICS_META = re.compile(r'<meta\s+name="imogui-topics"\s+content="([^"]*)"\s*/?>')
 CATEGORY_META = re.compile(r'<meta\s+name="imogui-category"\s+content="([^"]*)"\s*/?>')
@@ -180,69 +181,14 @@ def match_run(slug: str, runs: list[dict]) -> dict | None:
 
 
 def count_sources(src: Path) -> int:
-    """原文の本数。sources_snapshot と同じ走査規則（再帰・隠しファイル除外・symlink 除外・同語幹1本）で数える。"""
-    if src.is_symlink() or not src.is_dir():
-        return 0
-    base = Path(os.path.realpath(src))
-    stems: set[tuple[str, str]] = set()
-    for dirpath, dirs, files in os.walk(base, followlinks=False):
-        dirs[:] = sorted(
-            d for d in dirs
-            if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))
-        )
-        cur_dir = Path(dirpath)
-        rel_dir = "" if cur_dir == base else cur_dir.relative_to(base).as_posix()
-        for fname in sorted(files):
-            if fname.startswith("."):
-                continue
-            full = cur_dir / fname
-            if os.path.islink(full):
-                continue
-            try:
-                if stat.S_ISREG(os.lstat(full).st_mode):
-                    stems.add((rel_dir, full.stem))
-            except OSError:
-                continue
-    return len(stems)
+    """原文の本数。sources_snapshot と同じ走査規則（再帰・隠しファイル除外・symlink 除外・同語幹1本）で数える（_core.count_sources）。"""
+    return _core.count_sources(src)
 
 
 def sources_snapshot(src: Path) -> tuple[int, str]:
-    """sources/ の本数と内容ハッシュを返す（imogui.py の sources_snapshot と同一仕様）。
-    Why: imogui.py を import せずに独立動作を保ちつつ、insight.html 生成後の原文追加・変更を検知する。
-    symlink は境界の外へ抜ける経路になるため辿らず、隠しファイルも省く。"""
-    if not src.is_dir() or src.is_symlink():
-        return 0, hashlib.sha256().hexdigest()[:16]
-    base = Path(os.path.realpath(src))
-    overall = hashlib.sha256()
-    stems: set[tuple[str, str]] = set()
-    for dirpath, dirs, files in os.walk(base, followlinks=False):
-        dirs[:] = sorted(
-            d for d in dirs
-            if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))
-        )
-        cur_dir = Path(dirpath)
-        rel_dir = "" if cur_dir == base else cur_dir.relative_to(base).as_posix()
-        for fname in sorted(files):
-            if fname.startswith("."):
-                continue
-            full = cur_dir / fname
-            if os.path.islink(full):
-                continue
-            rel = f"{rel_dir}/{fname}" if rel_dir else fname
-            try:
-                st = os.lstat(full)
-                if not stat.S_ISREG(st.st_mode):
-                    continue
-                fh = hashlib.sha256()
-                # Why: io.FileIO を使い、バイナリ読み込みで encoding 未指定検査に誤反応させずチャンク読みする
-                with io.FileIO(full, "rb") as f:
-                    for chunk in iter(lambda: f.read(65536), b""):
-                        fh.update(chunk)
-                stems.add((rel_dir, full.stem))
-                overall.update(f"{rel}\0{st.st_size}\0{fh.hexdigest()}\n".encode("utf-8"))
-            except OSError:
-                overall.update(f"{rel}\0err\n".encode("utf-8"))
-    return len(stems), overall.hexdigest()[:16]
+    """sources/ の本数と内容ハッシュを返す（_core.sources_snapshot_tuple）。
+    imogui.py を import せずに独立動作を保ちつつ、insight.html 生成後の原文追加・変更を検知する。"""
+    return _core.sources_snapshot_tuple(src)
 
 
 def _read_html_head(path: Path) -> str:
@@ -279,6 +225,53 @@ def stale_label(t: dict) -> str:
     if delta < 0:
         return f"原文 {delta}"
     return "原文変更"
+
+def topic_stale(t: dict) -> bool:
+    """トピックの洞察レポートか統合ビュー（view.html）の、どちらかが生成後の原文の変更で古くなっているか。
+
+    Why: insight.html と view.html が同居するトピックでは、primary_doc（insight.html）が新しくても
+    view.html だけが古いことがある。片方でも古ければ一覧のバッジに出す。
+    """
+    return bool(t.get("insight_stale") or t.get("view_stale"))
+
+
+def regenerate_hint(doc: str | None) -> str:
+    """古くなった文書を作り直す道具の案内。統合ビューは view.py build、洞察レポートは imogui。"""
+    return "反映するには view.py build で再生成してください。" if doc == "view.html" else "反映するには imogui で再生成してください。"
+
+
+# 調査の文書として一覧に出す名前と見出し。旧世代（insight・digest・report）と v4 の統合ビュー・原稿が並んで出る
+DOC_FILES = (("insight.html", "洞察レポート"), ("view.html", "統合ビュー"), ("view-audit.html", "監査証跡"),
+             ("digest.html", "詳細レポート"), ("report.html", "抜き書き"), ("insight.md", "insight.md"),
+             ("article.md", "article.md"), ("map.md", "map.md"), ("log.md", "log.md"))
+
+
+def primary_doc_of(t: dict) -> str | None:
+    """一覧と地図が、そのトピックの洞察として開く文書。古い形の辞書（has_insight だけ）も受ける。"""
+    return t.get("primary_doc") or ("insight.html" if t.get("has_insight") else None)
+
+
+def apply_staleness(info: dict, d: Path) -> None:
+    """文書の生成後に原文が変わっていないかを、先頭のスナップショットと比べて info へ設定する。
+    primary_doc のスナップショットを insight_* に、view.html のものを view_stale に入れる。
+    スナップショットを持つ文書があるときだけハッシュを取り、走査全体の重さを抑える（現在の値は1回だけ数える）"""
+    current: list[tuple[int, str]] = []
+
+    def now() -> tuple[int, str]:
+        if not current:
+            current.append(sources_snapshot(d / "sources"))
+        return current[0]
+    primary = info.get("primary_doc")
+    if primary:
+        snap = insight_snapshot(d / primary)
+        if snap is not None:
+            info["insight_snap_count"], info["insight_cur_count"] = snap[0], now()[0]
+            if now() != snap:
+                info["insight_stale"] = True
+                info["insight_delta"] = now()[0] - snap[0]
+    if info.get("has_view"):
+        view_snap = insight_snapshot(d / "view.html")
+        info["view_stale"] = view_snap is not None and now() != view_snap
 
 
 def sources_snapshot_multi(root: Path, topic_slugs: list[str]) -> tuple[int, str, list[str]]:
@@ -361,6 +354,37 @@ def category_path(cats: dict[str, dict], cid: str | None) -> str:
     return " / ".join(reversed(names))
 
 
+def _text_of(value: object) -> str:
+    """文字列そのもの、または {statement|text|claim|summary: 文字列} の形から本文を取る。取れなければ空。"""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        return next((value[k].strip() for k in ("statement", "text", "claim", "summary") if isinstance(value.get(k), str)), "")
+    return ""
+
+
+def _slug_of(item: object) -> str | None:
+    """トピックやカテゴリの参照（slug の文字列、または {slug|topic|id: 文字列}）から、安全な slug だけを取る。"""
+    if isinstance(item, dict):
+        item = next((item[k] for k in ("slug", "topic", "id") if isinstance(item.get(k), str)), None)
+    return item if isinstance(item, str) and SLUG.fullmatch(item) and item != INSIGHTS_DIRNAME else None
+
+
+def synthesis_fields(sdata: object) -> dict:
+    """synthesis.json の表示に使う欄だけを、読むだけで抽出する（ファイルは変更しない）。
+
+    v1（schema_version なし）と v2（schema_version: 2・topics[]・category）の両方を受け、thesis は文字列でも
+    {statement: …} の形でも読む。欠けた欄・想定外の型は空として扱い、例外にしない。
+    """
+    if not isinstance(sdata, dict):
+        return {}
+    topics = sdata.get("topics")
+    slugs = [slug for slug in map(_slug_of, topics) if slug] if isinstance(topics, list) else []
+    return {"title": _text_of(sdata.get("title")), "question": _text_of(sdata.get("question")),
+            "thesis": _text_of(sdata.get("thesis")), "date": _text_of(sdata.get("date")),
+            "topics": list(dict.fromkeys(slugs))[:50], "category": _slug_of(sdata.get("category"))}
+
+
 def collect_insights(root: Path, cats: dict[str, dict]) -> list[dict]:
     """<research_dir>/insights/<slug>/ にある横断・親カテゴリの洞察レポートを収集する。"""
     ins_root = root / INSIGHTS_DIRNAME
@@ -390,22 +414,9 @@ def collect_insights(root: Path, cats: dict[str, dict]) -> list[dict]:
                 sdata = json.loads(read(synth_p) or "null")
             except ValueError:
                 sdata = None
-            if isinstance(sdata, dict):
-                if isinstance(sdata.get("title"), str):
-                    title = sdata["title"].strip()
-                if isinstance(sdata.get("question"), str):
-                    question = sdata["question"].strip()
-                th = sdata.get("thesis")
-                if isinstance(th, dict) and isinstance(th.get("statement"), str):
-                    thesis = th["statement"].strip()
-                if isinstance(sdata.get("date"), str):
-                    date = sdata["date"].strip()
-                if isinstance(sdata.get("topics"), list):
-                    topics_list = list(dict.fromkeys(
-                        t for t in sdata["topics"] if isinstance(t, str) and SLUG.fullmatch(t) and t != INSIGHTS_DIRNAME
-                    ))[:50]
-                if isinstance(sdata.get("category"), str) and SLUG.fullmatch(sdata["category"]):
-                    cat_id = sdata["category"]
+            fields = synthesis_fields(sdata)
+            title, question, thesis, date = (fields.get(k, "") for k in ("title", "question", "thesis", "date"))
+            topics_list, cat_id = fields.get("topics", []), fields.get("category")
         if not title:
             tm = HTML_TITLE_RE.search(head)
             title = html.unescape(tm.group(1)).strip() if tm else d.name
@@ -529,26 +540,19 @@ def topic_info(d: Path, runs: list[dict]) -> dict:
     fetches = load_jsonl(d / "fetch-log.jsonl")
     info["fetch_ok"] = sum(1 for f in fetches if f.get("status") == "OK") if fetches else None
     info["fetch_ng"] = sum(1 for f in fetches if f.get("status") == "FAIL") if fetches else None
-    info["docs"] = [(name, label) for name, label in (("insight.html", "洞察レポート"), ("digest.html", "詳細レポート"),
-                                                       ("report.html", "抜き書き"), ("insight.md", "insight.md"),
-                                                       ("map.md", "map.md"), ("log.md", "log.md"))
-                    if topic_file(d / name)]
-    has_insight = any(name == "insight.html" for name, _ in info["docs"])
+    info["docs"] = [(name, label) for name, label in DOC_FILES if topic_file(d / name)]
+    names = {name for name, _ in info["docs"]}
+    has_insight = "insight.html" in names
     info["has_insight"] = has_insight
+    info["has_view"] = "view.html" in names
+    # 一覧と地図が開く先。単一トピックの主力である view.html を優先し、無い場合だけ旧来の insight.html を開く
+    info["primary_doc"] = "view.html" if info["has_view"] else ("insight.html" if has_insight else None)
     info["insight_stale"] = False
+    info["view_stale"] = False
     info["insight_delta"] = 0
     info["insight_snap_count"] = None
     info["insight_cur_count"] = None
-    # insight.html があってスナップショットを持つトピックだけハッシュを取り、走査全体の重さを抑える
-    if has_insight:
-        snap = insight_snapshot(d / "insight.html")
-        if snap is not None:
-            cur = sources_snapshot(d / "sources")
-            info["insight_snap_count"] = snap[0]
-            info["insight_cur_count"] = cur[0]
-            if cur != snap:
-                info["insight_stale"] = True
-                info["insight_delta"] = cur[0] - snap[0]
+    apply_staleness(info, d)
     return info
 
 
@@ -653,7 +657,7 @@ def hud_css(scheme: str) -> str:
 # iPhone の Safari は、枠（iframe）の文書の印刷を頼んでも画面全体を刷り、一覧やボタンが付いて文書は1ページ目で切れた
 # （2026-10-25 ユーザーの指摘「pdf印刷の時　文字以外の余計な要素がついてくる」）。書体が届いてから刷り、
 # 読み込み直しで二度刷らないよう URL から ?print=1 を外す
-PRINT_NOW_JS = ("(function(){function go(){document.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.notes>li>details:not([open])').forEach(function(d){d.open=true});"
+PRINT_NOW_JS = ("(function(){function go(){document.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.notes>li>details:not([open]),details.level:not([open]),details.sq:not([open]),details.threat:not([open])').forEach(function(d){d.open=true});"
                 "try{history.replaceState(null,'',location.pathname)}catch(x){}setTimeout(function(){window.print()},250)}"
                 "function ready(){(document.fonts&&document.fonts.ready?document.fonts.ready:Promise.resolve()).then(go)}"
                 "if(document.readyState==='complete')ready();else addEventListener('load',ready)})();")
@@ -845,7 +849,9 @@ def started_at(d: Path) -> float:
     if not src_dir.is_symlink():
         try:
             with os.scandir(src_dir) as it:
-                times = [e.stat(follow_symlinks=False).st_mtime for e in it if e.is_file(follow_symlinks=False)]
+                # <名前>.pages.json は付属の索引で原文ではない（原文の開始時刻の目安に混ぜない）
+                times = [e.stat(follow_symlinks=False).st_mtime for e in it
+                         if e.is_file(follow_symlinks=False) and not _core.is_sidecar_index(e.name)]
         except OSError:
             pass
     times += logged
@@ -2283,7 +2289,7 @@ if(pb&&fr)pb.addEventListener('click',function(){var w=fr.contentWindow,d=null;t
 if(!d){window.open(fr.getAttribute('data-cur')||fr.src,'_blank','noopener');return}
 if(web&&(ios||plat==='safari')){location.href=w.location.pathname+'?print=1';return}
 if(!d.getElementById('imz-print')){var s=d.createElement('style');s.id='imz-print';s.textContent=PCSS;d.head.appendChild(s)}
-var op=[];d.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.notes>li>details:not([open])').forEach(function(x){x.open=true;op.push(x)});
+var op=[];d.querySelectorAll('details.s:not([open]),details.ans:not([open]),ol.notes>li>details:not([open]),details.level:not([open]),details.sq:not([open]),details.threat:not([open])').forEach(function(x){x.open=true;op.push(x)});
 w.addEventListener('afterprint',function(){op.forEach(function(x){x.open=false})},{once:true});
 w.focus();w.print()});
 })();""".replace("@@PRINT_CSS@@", json.dumps(skin.PRINT_CSS))
@@ -2923,10 +2929,16 @@ def topic_html(t: dict, cat_paths: list[str] | None = None, linked_insights: lis
            '<div class="card"><dl class="facts">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in facts) + "</dl></div>"]
     if t["docs"]:
         stale_html = ""
+        primary = primary_doc_of(t)
         if t.get("insight_stale"):
-            stale_html = (f'<p class="note stale-note">洞察レポート生成後に原文が更新されています（{esc(stale_label(t))}・'
+            doc_name = "統合ビュー" if primary == "view.html" else "洞察レポート"
+            stale_html = (f'<p class="note stale-note">{doc_name}生成後に原文が更新されています（{esc(stale_label(t))}・'
                           f'生成時 {t["insight_snap_count"]} 本 → 現在 {t["insight_cur_count"]} 本）。'
-                          '反映するには imogui で再生成してください。</p>')
+                          f'{regenerate_hint(primary)}</p>')
+        # 洞察レポートが主の文書でも、同居する統合ビューだけが古いことがある
+        if t.get("view_stale") and primary != "view.html":
+            stale_html += ('<p class="note stale-note">統合ビュー（view.html）生成後に原文が更新されています。'
+                           f'{regenerate_hint("view.html")}</p>')
         def doc_ref(name: str) -> str:
             return f"{name}.html" if bundled and name.endswith(".md") else name
         out.append('<div class="card"><h3>文書</h3><div class="docs">'
@@ -3237,16 +3249,16 @@ def build_map_data(topics: list[dict], cats: dict[str, dict], cross_insights: li
             if not t:
                 continue
             assigned.add(slug)
-            doc_path = f"{slug}/insight.html" if t.get("has_insight") else None
+            doc_path = f"{slug}/{primary_doc_of(t)}" if primary_doc_of(t) else None
             direct_topics.append({"slug": slug, "title": title_of(t), "doc": doc_path})
-            if t.get("has_insight") and doc_path not in seen_ins:
+            if doc_path and doc_path not in seen_ins:
                 seen_ins.add(doc_path)
                 ins_list.append({
                     "slug": slug,
                     "title": title_of(t),
                     "doc": doc_path,
                     "meta": f'単一トピック · 原文 {t["sources"]} 本',
-                    "stale": stale_label(t) if t.get("insight_stale") else "",
+                    "stale": stale_label(t) if topic_stale(t) else "",
                 })
         return {
             "id": cid,
@@ -3267,15 +3279,15 @@ def build_map_data(topics: list[dict], cats: dict[str, dict], cross_insights: li
     for t in topics:
         if t["slug"] in assigned:
             continue
-        doc_path = f'{t["slug"]}/insight.html' if t.get("has_insight") else None
+        doc_path = f'{t["slug"]}/{primary_doc_of(t)}' if primary_doc_of(t) else None
         unassigned_topics.append({"slug": t["slug"], "title": title_of(t), "doc": doc_path})
-        if t.get("has_insight"):
+        if doc_path:
             unassigned_insights.append({
                 "slug": t["slug"],
                 "title": title_of(t),
-                "doc": f'{t["slug"]}/insight.html',
+                "doc": doc_path,
                 "meta": f'単一トピック · 原文 {t["sources"]} 本',
-                "stale": stale_label(t) if t.get("insight_stale") else "",
+                "stale": stale_label(t) if topic_stale(t) else "",
             })
     if unassigned_topics:
         root_children.append({
@@ -3301,7 +3313,7 @@ def build_map_data(topics: list[dict], cats: dict[str, dict], cross_insights: li
                 "stale": stale_label(ins) if ins["insight_stale"] else "",
             })
 
-    insight_total = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights)
+    insight_total = sum(1 for t in topics if primary_doc_of(t)) + len(cross_insights)
     root_desc = (
         f"分類済みの {len(cats)} 棚と未分類の束。気になる塊を押すと中へ拡大します。"
         if cats else "棚はまだ未作成です。imogui の shelf で親子の棚を組むとここに階層が現れます。"
@@ -3372,7 +3384,7 @@ def home_html(topics: list[dict], cross_insights: list[dict] | None = None) -> s
     # 調査と原文の総数は、ホームの最初の札に大きく置く（2026-10-22 ユーザーの指摘「ダッシュボード上の最初の大きな要素にする」）。
     # 前は頭の帯の小さな文字だった
     total_sources = sum(t["sources"] for t in topics)
-    insight_count = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights or [])
+    insight_count = sum(1 for t in topics if primary_doc_of(t)) + len(cross_insights or [])
     out = ['<section class="home">',
            # 札の頭に画面の名前を置く。ロゴは一覧の上にしかなく、スマホでは一覧を開くまで何の画面か分からない
            # （2026-10-22 ユーザーの指摘「この画面が何であるかを知らせるため」）
@@ -3497,7 +3509,7 @@ def render(topics: list[dict], root: Path, served: bool = False, bundled: bool =
     topic_titles = {t["slug"]: title_of(t) for t in topics}
     # 検索の索引は項目ごとの属性に持たせる。data-s は題名の側（問い・slug・日付・理由・媒体のホスト・カテゴリ）、
     # data-w は map.md の用語・人・媒体の箇条（当たったときに項目の下へ何で当たったかを出す）。map.md の文は他人が書いたものなので必ず esc を通す
-    insight_count = sum(1 for t in topics if t.get("has_insight")) + len(cross_insights)
+    insight_count = sum(1 for t in topics if primary_doc_of(t)) + len(cross_insights)
     brand_row = (
         '<div class="brand-row">'
         f'<a class="home-link" href="#" aria-label="imozuru ホームへ"><span class="lg" data-brand="imozuru">{logo_imz}</span>'
@@ -3527,14 +3539,14 @@ def render(topics: list[dict], root: Path, served: bool = False, bundled: bool =
         + '</span></a></li>' for ins in cross_insights)
     items = cross_items + "".join(
         f'<li data-slug="{esc(t["slug"])}"'
-        + (f' data-insight="1" data-doc-target="{esc(t["slug"])}/insight.html"' if t.get("has_insight") else "")
-        + (' data-stale="1"' if t.get("insight_stale") else "")
+        + (f' data-insight="1" data-doc-target="{esc(t["slug"])}/{esc(primary_doc_of(t))}"' if primary_doc_of(t) else "")
+        + (' data-stale="1"' if topic_stale(t) else "")
         + f' data-s="{esc(" ".join([t["slug"], title_of(t), t["question"], t["date"], t["reason_class"], *sorted(set(t["hosts"])), *topic_cats.get(t["slug"], [])]))}" '
         f'data-w="{esc(json.dumps(t.get("words", []), ensure_ascii=False))}" data-r="{esc(t.get("reading", ""))}">'
         f'<a class="{reason_cls(t)}" href="#t-{esc(t["slug"])}"><span class="q">{esc(title_of(t))}</span>'
         f'<span class="m">{esc(t["date"] or "日付なし")}<span class="chip {reason_cls(t)}">'
         f'{esc(t["reason_class"])}</span>'
-        + (f'<span class="chip stale">{esc(stale_label(t))}</span>' if t.get("insight_stale") else "")
+        + (f'<span class="chip stale">{esc(stale_label(t))}</span>' if topic_stale(t) else "")
         + '</span></a></li>' for t in topics)
     # 選んでいる調査を一覧で示す。開いている札（スクリプトが動くときは印 .on、動かないときは :target）を :has() で一覧へ伝える
     current = "".join(f'body:not(.js) .layout:has(#t-{t["slug"]}:target) aside a[href="#t-{t["slug"]}"],'

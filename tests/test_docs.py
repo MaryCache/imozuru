@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ IMOGUI_SKILL = IMOGUI_DIR / "SKILL.md"
 IMOGUI_SCHEMA = IMOGUI_DIR / "references" / "schema-and-checks.md"
 IMOZURU_DOCS = [
     IMOZURU_DIR / "SKILL.md",
+    IMOZURU_DIR / "references" / "gear1.md",
     IMOZURU_DIR / "references" / "tools.md",
     IMOZURU_DIR / "references" / "search-routes.md",
 ]
@@ -223,7 +225,7 @@ class ImozuruProvenanceAndRouteContractTest(unittest.TestCase):
     def test_documented_command_lines_use_only_supported_options(self) -> None:
         ingest_help = run_py(IMOZURU_DIR / "scripts" / "ingest.py", "--help").stdout
         supported = {
-            "fetch.py": {"--no-fallback", *self.fetch._VALUE_OPTIONS},
+            "fetch.py": {"--no-fallback", "--wayback", *self.fetch._VALUE_OPTIONS},
             "ingest.py": set(re.findall(r"--[a-z][a-z-]*", ingest_help)) - {"--help"},
             "digest.py": {"--round", "--by", "--check"},
         }
@@ -311,7 +313,8 @@ class MarkdownLinkTest(unittest.TestCase):
         missing: list[str] = []
         for skill in (IMOZURU_DIR, IMOGUI_DIR):
             for md in (p for p in self.markdown_files() if skill in p.parents):
-                for rel in set(re.findall(r"\b((?:references|scripts)/[\w.-]+\.(?:md|py))", read(md))):
+                # 「../imozuru/references/gear3.md」のように、他のスキルを指すパスは、この skill の下に無くてよい
+                for rel in set(re.findall(r"(?<![\w./-])((?:references|scripts)/[\w.-]+\.(?:md|py))", read(md))):
                     if not (skill / rel).exists():
                         missing.append(f"{md.relative_to(ROOT)} -> {rel}")
         self.assertEqual(missing, [])
@@ -319,6 +322,327 @@ class MarkdownLinkTest(unittest.TestCase):
     def test_imogui_skill_links_both_references(self) -> None:
         links = set(re.findall(r"\]\((references/[\w.-]+\.md)\)", read(IMOGUI_SKILL)))
         self.assertEqual(links, {"references/synthesis-method.md", "references/schema-and-checks.md"})
+
+
+V4_SCRIPTS = ("corpus", "jobs", "frontier", "ledger", "article", "experiment", "audit", "view", "adapter",
+              "premises_watch")
+GEAR1_DOCS = (IMOZURU_DIR / "SKILL.md", IMOZURU_DIR / "references" / "gear1.md",
+              IMOZURU_DIR / "references" / "search-routes.md",
+              IMOZURU_DIR / "references" / "output-formats.md")
+GEAR2_DOC = IMOZURU_DIR / "references" / "gear2.md"
+GEAR3_DOC = IMOZURU_DIR / "references" / "gear3.md"
+CLI_DOCS = (IMOZURU_DIR / "SKILL.md", IMOZURU_DIR / "references" / "gear1.md",
+            GEAR2_DOC, GEAR3_DOC, IMOZURU_DIR / "references" / "tools.md")
+
+
+def byte_size(path: Path) -> int:
+    return len(path.read_bytes())
+
+
+def top_level_subcommands(script: Path) -> set[str]:
+    """トップレベルの --help に出る {a,b,c} のサブコマンド名を集める。"""
+    out = run_py(script, "--help")
+    assert out.returncode == 0, out.stderr
+    listed = re.search(r"\{([a-z0-9,-]+)\}", out.stdout)
+    assert listed, out.stdout
+    return set(listed.group(1).split(","))
+
+
+class ProgressiveDisclosureAndV4DocsTest(unittest.TestCase):
+    """契約6（W8）: 段階ロードの大きさの上限・ゲートの上限・v4 の CLI の例が、文書と実装で一致する。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.core = load_module(IMOZURU_DIR / "scripts" / "_core.py", "docs_core_under_test")
+        cls.budgets = cls.core.DOC_BUDGETS
+
+    def test_entry_skill_md_fits_its_budget(self) -> None:
+        self.assertLessEqual(byte_size(IMOZURU_DIR / "SKILL.md"), self.budgets["skill_md"])
+
+    def test_gear1_cumulative_fits_its_budget(self) -> None:
+        total = sum(byte_size(p) for p in GEAR1_DOCS)
+        self.assertLessEqual(total, self.budgets["gear1_total"], f"Gear 1 の累計 {total} バイト")
+
+    def test_gear1_procedure_links_fit_the_always_read_budget(self) -> None:
+        """Gear 1 の手順が呼ぶ references/ を SKILL.md から機械で抽出して合算し、上限に収める。
+
+        tools.md は必要なときだけ引く補助の辞書で、Gear 1 の手順から常時の誘導を張らない（張ると 65 KB 近くになる）。
+        海外言語の題材だけで読む multilingual.md は、その条件の文の中にあるときだけ常時の読み込みから外す。
+        """
+        text = read(IMOZURU_DIR / "SKILL.md")
+        start = text.index("## Gear 1 の手順")
+        section = text[start:text.index("\n## ", start + 1)]
+        linked = set(re.findall(r"references/[\w.-]+\.md", section))
+        self.assertNotIn("references/tools.md", linked, "Gear 1 の手順から tools.md へ常時誘導しない")
+        conditional = {name for name in linked if re.search(rf"海外言語は `{re.escape(name)}` を読む", section)}
+        self.assertLessEqual(conditional, {"references/multilingual.md"})
+        always = linked - conditional
+        self.assertEqual({IMOZURU_DIR / name for name in always}, {p for p in GEAR1_DOCS if p.name != "SKILL.md"},
+                         "Gear 1 の手順が常時読む文書と、予算の対象（GEAR1_DOCS）が食い違っている")
+        total = byte_size(IMOZURU_DIR / "SKILL.md") + sum(byte_size(IMOZURU_DIR / name) for name in always)
+        self.assertLessEqual(total, self.budgets["gear1_total"], f"Gear 1 の常時の読み込み {total} バイト")
+
+    def test_gear2_addition_and_cumulative_fit_their_budgets(self) -> None:
+        added = byte_size(GEAR2_DOC)
+        self.assertLessEqual(added, self.budgets["gear2_add"])
+        total = sum(byte_size(p) for p in GEAR1_DOCS) + added
+        self.assertLessEqual(total, self.budgets["gear2_total"], f"Gear 2 の累計 {total} バイト")
+
+    def test_gear3_addition_and_cumulative_fit_their_budgets(self) -> None:
+        added = byte_size(GEAR3_DOC)
+        self.assertLessEqual(added, self.budgets["gear3_add"])
+        total = sum(byte_size(p) for p in GEAR1_DOCS) + byte_size(GEAR2_DOC) + added
+        self.assertLessEqual(total, self.budgets["gear3_total"], f"Gear 3 の累計 {total} バイト")
+
+    def test_imogui_skill_md_fits_its_budget(self) -> None:
+        self.assertLessEqual(byte_size(IMOGUI_SKILL), self.budgets["imogui_skill_md"])
+
+    def test_budgets_are_ordered_and_immutable(self) -> None:
+        b = self.budgets
+        self.assertLessEqual(b["skill_md"], b["gear1_total"])
+        self.assertLessEqual(b["gear1_total"] + b["gear2_add"], b["gear2_total"] + 1024)
+        self.assertLess(b["gear2_total"], b["gear3_total"])
+        with self.assertRaises(TypeError):
+            b["skill_md"] = 1  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            self.core.GEAR_GATE_CAPS[1] = 2  # type: ignore[index]
+
+    def test_gate_registry_respects_the_caps_1_4_9(self) -> None:
+        caps, gates = self.core.GEAR_GATE_CAPS, self.core.GEAR_GATES
+        self.assertEqual(dict(caps), {1: 1, 2: 4, 3: 9})
+        for gear in (1, 2, 3):
+            self.assertLessEqual(len(gates[gear]), caps[gear])
+            self.assertEqual(len(set(gates[gear])), len(gates[gear]))
+        all_names = [name for gear in (1, 2, 3) for name in gates[gear]]
+        self.assertEqual(len(set(all_names)), len(all_names), "同じゲートを2つのギアに置かない")
+
+    def test_frontier_budgets_use_the_same_gate_caps(self) -> None:
+        source = read(IMOZURU_DIR / "scripts" / "frontier.py")
+        found = [int(n) for n in re.findall(r'"max_gates":\s*(\d+)', source)]
+        self.assertEqual(found, [self.core.GEAR_GATE_CAPS[g] for g in (1, 2, 3)])
+
+    def test_docs_declare_exactly_the_registered_gates(self) -> None:
+        """gear2.md・gear3.md の「予算とゲート」の表が挙げるゲートの名前は、登録簿のそのギアのものと過不足なく一致する。
+
+        登録簿にある名前だけに絞る（積集合を取る）と、表に余計なゲートや未登録のゲートが混じっても気づけない。
+        表の節から抽出した名前の集合を、そのまま登録簿と比べる。
+        """
+        gates = self.core.GEAR_GATES
+        every = {name for names in gates.values() for name in names}
+        for gear, doc in ((2, GEAR2_DOC), (3, GEAR3_DOC)):
+            section = re.search(r"^## 予算とゲート\n(.*?)(?=^## )", read(doc), flags=re.M | re.S)
+            self.assertIsNotNone(section, f"{doc.name} に「予算とゲート」の節が無い")
+            declared = set(re.findall(r"^\| `([a-z_]+)` \|", section.group(1), flags=re.M))
+            self.assertEqual(declared, set(gates[gear]), f"{doc.name} のゲートの表")
+            self.assertLessEqual(len(declared), self.core.GEAR_GATE_CAPS[gear])
+        entry = read(IMOZURU_DIR / "SKILL.md")
+        self.assertFalse(set(re.findall(r"`([a-z_]+)`", entry)) & every, "入口はゲートの名前を宣言しない（数だけを書く）")
+
+    def test_entry_table_states_the_same_caps(self) -> None:
+        rows = re.findall(r"^\| ([123]) \|(.+)$", read(IMOZURU_DIR / "SKILL.md"), flags=re.M)
+        self.assertEqual([r[0] for r in rows], ["1", "2", "3"])
+        stated = [int(re.match(r"\s*(\d+)", row.split("|")[2]).group(1)) for _, row in rows]
+        self.assertEqual(stated, [self.core.GEAR_GATE_CAPS[g] for g in (1, 2, 3)])
+
+    def test_entry_lazy_pointers_and_required_terms(self) -> None:
+        text = read(IMOZURU_DIR / "SKILL.md")
+        for token in ("references/gear1.md", "references/gear2.md", "references/gear3.md", "references/tools.md",
+                      "references/search-routes.md", "references/output-formats.md", "references/multilingual.md",
+                      "references/watch.md", "references/theory.md", "map.md", "見張り", "飽和", "空振り",
+                      "fetch-log.jsonl", "corpus.jsonl", "frontier.json", "ledger/", "article.md", "view.html",
+                      "watch-premises.jsonl", "report.html", "digest.html", "watch.tsv"):
+            self.assertIn(token, text, f"SKILL.md に {token} が無い")
+        self.assertRegex(text, r"(?m)^name: imozuru$")
+        self.assertRegex(text, r"(?m)^license: MIT$")
+
+    def test_v4_command_examples_match_real_help(self) -> None:
+        subs = {name: top_level_subcommands(IMOZURU_DIR / "scripts" / f"{name}.py") for name in V4_SCRIPTS}
+        nested = {"open-test": ("audit", {"register", "update", "list"})}
+        seen: dict[str, int] = dict.fromkeys(V4_SCRIPTS, 0)
+        pattern = re.compile(rf'scripts/({"|".join(V4_SCRIPTS)})\.py"?\s+([a-z][a-z0-9-]*)([^\n`]*)')
+        for doc in CLI_DOCS:
+            for name, sub, rest in pattern.findall(read(doc)):
+                script = IMOZURU_DIR / "scripts" / f"{name}.py"
+                self.assertIn(sub, subs[name], f"{doc.name}: {name}.py に無いサブコマンド {sub}")
+                chain = [sub]
+                if sub in nested and nested[sub][0] == name:
+                    action = rest.split()[0] if rest.split() else ""
+                    self.assertIn(action, nested[sub][1], f"{doc.name}: {name}.py {sub} に無い操作 {action}")
+                    chain.append(action)
+                flags = set(re.findall(r"--[a-z][a-z-]*", rest))
+                self.assertLessEqual(flags, help_options(script, *chain),
+                                     f"{doc.name}: {name}.py {' '.join(chain)} に無いオプション")
+                seen[name] += 1
+        self.assertEqual([n for n, c in seen.items() if c == 0], [], "文書に例が1つも無い v4 スクリプト")
+
+    def test_fetch_and_chain_examples_use_only_real_options(self) -> None:
+        fetch = load_module(IMOZURU_DIR / "scripts" / "fetch.py", "docs_fetch_wayback_under_test")
+        supported = {"--no-fallback", "--wayback", *fetch._VALUE_OPTIONS}
+        checked = 0
+        for doc in CLI_DOCS:
+            for rest in re.findall(r'scripts/fetch\.py"?\s+([^\n`]*)', read(doc)):
+                self.assertLessEqual(set(re.findall(r"--[a-z][a-z-]*", rest)), supported, f"{doc.name}: {rest}")
+                checked += 1
+        self.assertGreaterEqual(checked, 3)
+        wayback = [r for doc in CLI_DOCS for r in re.findall(r"--wayback", read(doc))]
+        self.assertGreaterEqual(len(wayback), 3, "--wayback を SKILL.md・gear2.md・tools.md が説明する")
+        for doc in CLI_DOCS:
+            for rest in re.findall(r"scripts/chain\.py\s+(?:find|refs|cites|author)([^\n`]*)", read(doc)):
+                self.assertLessEqual(set(re.findall(r"--[a-z][a-z-]*", rest)), {"--log", "--round"})
+
+    def test_sources_snapshot_ignores_pages_index_identically_in_core_and_imogui(self) -> None:
+        imogui = load_module(IMOGUI_PY, "docs_imogui_snapshot_under_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "sources"
+            (src / "sub").mkdir(parents=True)
+            (src / "a.md").write_text("原文a\n", encoding="utf-8")
+            (src / "sub" / "b.md").write_text("原文b\n", encoding="utf-8")
+            (src / "c.pdf").write_bytes(b"%PDF-1.4 fake")
+            (src / "c.txt").write_text("c の本文\n", encoding="utf-8")
+            before_core, before_imogui = self.core.sources_snapshot(src), imogui.sources_snapshot(src)
+            self.assertEqual(before_core, before_imogui)
+            (src / "c.pages.json").write_text('{"pages": [1, 2]}', encoding="utf-8")
+            (src / "sub" / "b.pages.json").write_text("{}", encoding="utf-8")
+            after_core, after_imogui = self.core.sources_snapshot(src), imogui.sources_snapshot(src)
+            self.assertEqual(after_core, after_imogui)
+            self.assertEqual(after_core, before_core, ".pages.json は本数にもハッシュにも数えない")
+            self.assertTrue(after_core.startswith("v1:3:"), after_core)
+
+    def test_gear3_makes_no_signature_claim(self) -> None:
+        text = read(GEAR3_DOC)
+        self.assertNotIn("署名", text)
+        self.assertNotIn("signature", text.lower())
+        for tier in ("self", "subagent", "adapter", "human"):
+            self.assertIn(f"`{tier}`", text)
+        for gap in ("同族モデルの共通の盲点", "同じ権限を持つ単一の親による偽造"):
+            self.assertIn(gap, text, "防げない範囲を正直に書く")
+
+    def test_env_overrides_are_documented_as_user_only(self) -> None:
+        for path in (IMOZURU_DIR / "SKILL.md", IMOZURU_DIR / "references" / "tools.md"):
+            text = read(path)
+            for env in ("IMOZURU_ALLOW_FAKE_IP", "IMOZURU_ALLOW_PRIVATE"):
+                self.assertIn(env, text, f"{path.name} に {env} が無い")
+            self.assertRegex(text, r"(エージェントは自分では設定しない|ユーザーだけが設定し)")
+        self.assertIn("198.18.0.0/15", read(IMOZURU_DIR / "SKILL.md"))
+        self.assertIn("IP リテラル", read(IMOZURU_DIR / "SKILL.md"))
+
+    def test_no_personal_paths_in_tracked_skill_documents(self) -> None:
+        offenders: list[str] = []
+        # この試験ファイル自身が個人語・手元固有スキル名を持たないよう、字を分けて組み立てる
+        needles = ("cache" + "08", "~/." + "claude", "CLAUDE" + ".md",
+                   "yomi" + "yasu", "/tsu" + "zuri", "/me" + "kiki")
+        for skill in (IMOZURU_DIR, IMOGUI_DIR):
+            targets = [*skill.rglob("*.md"), *(skill / "evals").glob("*.json")]
+            for doc in targets:
+                if any(part.endswith(".tsuzuri") for part in doc.relative_to(skill).parts):
+                    continue
+                text = read(doc)
+                for needle in needles:
+                    if needle in text:
+                        offenders.append(f"{doc.relative_to(ROOT)}: {needle}")
+        self.assertEqual(offenders, [])
+
+    def test_python_cli_scripts_keep_the_executable_bit(self) -> None:
+        import os
+        for name in (*V4_SCRIPTS, "fetch", "ingest", "chain"):
+            path = IMOZURU_DIR / "scripts" / f"{name}.py"
+            self.assertTrue(os.access(path, os.X_OK), f"{path.name} の実行ビットが無い")
+
+
+DOC_PLACEHOLDERS = {"<枝>": "R1", "<attempt_id>": "A1", "<job_id>": "J1", "<名前>": "w"}
+QUOTE_LINE = "The cache uses 2.5 GB of memory on average."
+
+
+def doc_commands(doc: Path) -> list[str]:
+    """文書の bash ブロックにある `python3 ".../scripts/<name>.py" ...` の行（文書の順）。"""
+    lines = [line for block in fenced_blocks(read(doc), "bash") for line in block.splitlines()]
+    return [line for line in lines if line.startswith('python3 "<このスキルのフォルダ>/scripts/')]
+
+
+def pick_doc_command(doc: Path, script: str, sub: str, *, without: str = "") -> str:
+    """文書の最初の `<script>.py <sub>` の例（without を含む行は除く）。無ければ試験を落とす。"""
+    pattern = re.compile(rf'/scripts/{script}\.py" {re.escape(sub)}(\s|$)')
+    for line in doc_commands(doc):
+        if pattern.search(line) and not (without and without in line):
+            return line
+    raise AssertionError(f"{doc.name} に {script}.py {sub} の例が無い")
+
+
+class DocCommandSmokeTest(unittest.TestCase):
+    """文書の代表的なコマンド例を、調べもののフォルダの外のカレントから実プロセスで動かして通す。
+
+    文書の例と実装が食い違う（例の式が実際は断られる・パスの指定が通らない）事故を、コマンドの綴りの照合
+    （test_v4_command_examples_match_real_help）とは別に、実行の結果で止める。
+    """
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.outside = self.root / "elsewhere"
+        self.outside.mkdir()
+
+    def make_topic(self, name: str) -> Path:
+        topic = self.root / name
+        (topic / "sources").mkdir(parents=True)
+        (topic / "sources" / "a.md").write_text(QUOTE_LINE + "\nLatency dropped to 42 ms after the fix.\n", encoding="utf-8")
+        record = {"status": "OK", "at": "2026-12-08T00:00:00+00:00", "name": "a", "url": "https://example.com/a",
+                  "file": "a.md", "published": "2026-01-01"}
+        (topic / "fetch-log.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+        return topic
+
+    def run_doc(self, line: str, topic: Path, *, article_relative: bool = False) -> subprocess.CompletedProcess:
+        """文書の1行の例を、プレースホルダを埋めて outside から動かす。"""
+        text = line.replace("<このスキルのフォルダ>", str(IMOZURU_DIR))
+        if article_relative:
+            text = text.replace("<topic_dir>/", "")
+        text = text.replace("<topic_dir>", str(topic))
+        for placeholder, value in DOC_PLACEHOLDERS.items():
+            text = text.replace(placeholder, value)
+        return subprocess.run(shlex.split(text.replace("python3 ", f"{sys.executable} -I ", 1)), capture_output=True,
+                              text=True, encoding="utf-8", cwd=self.outside, timeout=60, check=False)
+
+    def ok(self, line: str, topic: Path, **kwargs: bool) -> subprocess.CompletedProcess:
+        proc = self.run_doc(line, topic, **kwargs)
+        self.assertEqual(proc.returncode, 0, f"{line}\nstdout={proc.stdout}\nstderr={proc.stderr}")
+        return proc
+
+    def test_gear3_examples_run_from_outside_the_topic(self) -> None:
+        topic = self.make_topic("gear3")
+        self.ok(pick_doc_command(GEAR3_DOC, "ledger", "init"), topic)
+        self.ok(pick_doc_command(IMOZURU_DIR / "references" / "gear2.md", "corpus", "rebuild"), topic)
+        added = run_py(IMOZURU_DIR / "scripts" / "ledger.py", "add-fact", str(topic), "--file", "a.md", "--line", "1",
+                       "--text", QUOTE_LINE, "--claim", "メモリ")
+        self.assertEqual(added.returncode, 0, added.stdout + added.stderr)
+        (topic / "article.md").write_text("# 検討\n\n## 結論\n\nメモリ使用量は平均 2.5 GB である[^F1]。\n", encoding="utf-8")
+        for relative in (False, True):  # 明示パスの例と、`article.md` だけの相対パスの両方を通す
+            with self.subTest(relative=relative):
+                self.ok(pick_doc_command(GEAR3_DOC, "article", "check"), topic, article_relative=relative)
+                self.ok(pick_doc_command(GEAR3_DOC, "article", "compile"), topic, article_relative=relative)
+                self.assertTrue((topic / "article-compiled.json").is_file())
+        experiment = self.ok(pick_doc_command(GEAR3_DOC, "experiment", "run-t0"), topic)
+        self.assertEqual(json.loads(experiment.stdout)["record"]["result"], "20.0")
+
+    def test_gear2_examples_run_from_outside_the_topic(self) -> None:
+        topic = self.make_topic("gear2")
+        gear2 = IMOZURU_DIR / "references" / "gear2.md"
+        for script, sub, without in (("corpus", "rebuild", ""), ("corpus", "states", ""), ("frontier", "init", ""),
+                                     ("frontier", "next", ""), ("frontier", "brief", "--probe"),
+                                     ("frontier", "lease", ""), ("frontier", "seal-prediction", "")):
+            with self.subTest(command=f"{script}.py {sub}"):
+                self.ok(pick_doc_command(gear2, script, sub, without=without), topic)
+        self.assertTrue((topic / "jobs" / "J1" / "A1" / "request.json").is_file(),
+                        "lease だけで試行の request.json ができる（jobs.py init を先に呼ばない）")
+
+    def test_gear2_loop_does_not_call_jobs_init_before_lease(self) -> None:
+        lines = doc_commands(IMOZURU_DIR / "references" / "gear2.md")
+        self.assertFalse([line for line in lines if "/scripts/jobs.py\" init" in line], "jobs.py init と lease が衝突する順序")
+
+    def test_record_examples_carry_the_lease_ids(self) -> None:
+        records = [line for line in doc_commands(IMOZURU_DIR / "references" / "gear2.md") if "frontier.py\" record" in line]
+        self.assertTrue(records)
+        for line in records:
+            self.assertTrue("--job" in line and "--attempt" in line or "--from-attempt" in line, line)
 
 
 class InvisibleCharacterTest(unittest.TestCase):

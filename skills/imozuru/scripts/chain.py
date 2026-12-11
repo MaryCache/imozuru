@@ -22,6 +22,10 @@ import re
 import sys
 import urllib.parse
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _core  # noqa: E402  URL の検査と同じ出典の判定は他のスクリプトと共有する
 
 API = "https://api.openalex.org"
 # OpenAlex の work ID（W と数字だけ）。「Weak …」のような題名と取り違えないよう、形で見分ける
@@ -228,31 +232,59 @@ def main() -> int:
     return 0
 
 
+def safe_http_url(value: object) -> str | None:
+    """記録に入れてよい http(s) の URL なら前後の空白を外して返し、そうでなければ None。
+
+    API の応答は信用せず、_core.normalize_origin と同じ検査（資格情報・ポート 0・空白や引用符・
+    制御文字・向きを変える字）を通す。javascript: や ftp: など http(s) 以外の書き方も除く。
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        _core.normalize_origin(value)
+        scheme = urllib.parse.urlsplit(value.strip()).scheme
+    except ValueError:
+        return None
+    return value.strip() if scheme in ("http", "https") else None
+
+
+def alternative_links(url: str, candidates: list[object]) -> list[str]:
+    """代替リンクから、安全でないものと、url か先に出たものと同じ出典のものを除く。
+
+    同じ出典かは _core.normalize_url_key で見る（arXiv の abs／pdf／バージョン、追跡用パラメータ、http／https の違い）。
+    """
+    seen = {_core.normalize_url_key(url)}
+    kept = []
+    for candidate in candidates:
+        link = safe_http_url(candidate)
+        if link is None:
+            continue
+        key = _core.normalize_url_key(link)
+        if key not in seen:
+            seen.add(key)
+            kept.append(link)
+    return kept
+
+
+def work_hit(w: dict) -> dict | None:
+    """OpenAlex の論文 1 本を、記録の hit にする。URL は DOI を先に、無ければ OpenAlex の頁。使える URL が無ければ None。"""
+    url = next((u for u in map(safe_http_url, (w.get("doi"), w.get("id"))) if u), None)
+    if url is None:
+        return None
+    location = w.get("best_oa_location")
+    oa = location.get("pdf_url") if isinstance(location, dict) else None
+    hit = {"title": clean(w.get("display_name") or ""), "url": url}
+    also = alternative_links(url, [oa])
+    if also:
+        hit["also"] = also
+    return hit
+
+
 def log(topic: str, round_: int, cmd: str, key: str, works: list[dict]) -> None:
     """出した一覧を queries.jsonl に足す。URL は DOI を先に、無ければ OpenAlex の頁。無料 PDF も照合に使う。"""
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import digest  # 同じフォルダ。--log を使うときだけ読む
 
-    def http_url(u):
-        if not isinstance(u, str):
-            return False
-        try:
-            return urllib.parse.urlsplit(u).scheme in ("http", "https")
-        except ValueError:
-            return False
-
-    hits = []
-    for w in works:
-        location = w.get("best_oa_location")
-        oa = location.get("pdf_url") if isinstance(location, dict) else None
-        url = next((u for u in (w.get("doi"), w.get("id")) if http_url(u)), None)
-        if not url:
-            continue
-        hit = {"title": clean(w.get("display_name") or ""), "url": url}
-        if http_url(oa):
-            hit["also"] = [oa]
-        hits.append(hit)
+    hits = [hit for hit in map(work_hit, works) if hit is not None]
     record = digest.normalize_record({
         "round": round_, "by": "chain.py", "method": cmd, "query": key, "hits": hits}, None, None)
     digest.append_records(Path(topic).expanduser(), [record])

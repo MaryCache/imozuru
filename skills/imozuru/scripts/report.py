@@ -37,6 +37,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import skin  # noqa: E402  見た目（コルク板と象牙の紙）と色は skin.py・palette.py の1か所に置く
+import _core  # noqa: E402  抜き書きの照合・出典の正規化は他のスクリプトと共有する
 
 # 2026-10-21 まで使っていた状態の言葉。前に書いた extracts.json も読めるよう、新しい言葉に読み替える
 OLD_STATUS = {"付いた": "根拠あり", "一部だけ": "一部のみ", "付かなかった": "根拠なし"}
@@ -44,107 +45,44 @@ OLD_STATUS = {"付いた": "根拠あり", "一部だけ": "一部のみ", "付�
 # 前後に見せる行数。抜き書きがどんな流れの中にあったかを、ページの中で開いて確かめられるように。
 CONTEXT_LINES = 6
 
-# 負号として扱う字。PDF は U+2212 を、和文は全角の U+FF0D を、組版された英文は en dash（U+2013）を使うことがある
-MINUS = ("-", "\u2212", "\uff0d", "\u2013")
-# 符号つきの数の始まり。「.」だけでは数にしない（「- .NET 8」の「.NET」を負号の後ろと見なさない）
-SIGNED_NUMBER = re.compile(r"[.．]?\d")
-# 負号の直前にこの字があれば、語の中のハイフンか範囲（COVID-19・18-65・50%–60%・行末で切った「period-」）として扱う。
-# 和文の「気温は－5度」を通さないよう、仮名や漢字は含めない。
-# アクセント付きのラテン文字（é・ü・ñ）・ギリシャ文字・キリル文字は、英数字と同じ語の字として数える
-# （「Covid‑19」と同じく「año-5」の「-」は語の中のハイフンで、負号ではない）。
-# ラテン文字の範囲から乗算記号 ×（U+00D7）と除算記号 ÷（U+00F7）は除く（「2×−5」の「−」は負号）。
-# ベトナム語や大文字のエスツェットを含む拡張ラテン文字（U+1E00〜1EFF）は追加する（「thế-5」の「-」は語の中のハイフン）
-WORD_CHAR = re.compile(r"[A-Za-z0-9０-９Ａ-Ｚａ-ｚ%％°\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff\u0370-\u03ff\u0400-\u04ff]")
+# 負号・数の始まり・語の字の定義は _core.py にある（照合の本体がそこに移ったため）。
+# 試験や他の読み手がこの名前で参照するため、別名を残す
+MINUS = _core.MINUS
+SIGNED_NUMBER = _core.SIGNED_NUMBER
+WORD_CHAR = _core.WORD_CHAR
 # 照合に落ちたときの案内。行番号のずれと思って行を直しても通らないので、負号の決まりをここで知らせる
 MINUS_HINT = ("数で始まる抜き書きは、原文でその直前に負号やダッシュ（-・−・－・–）があれば、その記号ごと写す。"
               "数で始まる箇条書きの項目も「- 」ごと写す（負号と見分けられないため）")
 
 
+# 出典の正規化は _core.normalize_origin（arXiv・DOI・URL の別の書き方を同じ文字列にする）
+normalize_origin = _core.normalize_origin
+
+
 def norm(s: str) -> str:
-    """照合用に空白・改行・箇条書きの印をそろえる。文字の意味は変えない。
-    数が続く行頭の「- 」は負号かもしれないため残す（#19）。
-    先頭で NFC にそろえるのは、仏・独・西・韓の原文が é を「e＋結合アクセント」の分解形で持つことがあり、
-    抜き書きの合成形と見た目が同じなのに一致しなくなるため。NFKC にしないのは、全角と半角・
-    上付きの数字などを同じにすると、別の文字の引用まで通してしまうため"""
-    s = unicodedata.normalize("NFC", s)
-    s = re.sub(r"(?m)^\s*(?:\*|-(?!\s*[.．]?\d))\s+", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+    """照合用に空白・改行・箇条書きの印をそろえる（_core.norm_quote）。"""
+    return _core.norm_quote(s)
 
 
 def verify(src_dir: Path, q: dict) -> tuple[bool, list[str], int, int]:
-    """抜き書きが原文の指定の行（前後2行の余裕つき）にそのまま在るか。前後の文脈も返す。"""
-    relative = Path(q["file"])
-    if relative.is_absolute() or PureWindowsPath(q["file"]).is_absolute() or ".." in relative.parts:
-        return False, [], 0, 0
-    try:
-        root = src_dir.resolve()
-        topic = src_dir.parent.resolve()
-        path = (src_dir / relative).resolve()
-    except (OSError, RuntimeError, ValueError):
-        return False, [], 0, 0
-    if root == topic or not root.is_relative_to(topic):
-        return False, [], 0, 0
-    if not path.is_relative_to(root) or not path.is_file():
-        return False, [], 0, 0
-    # splitlines() はページ区切り（\f）も改行に数え、grep・sed と行番号がずれる。改行だけで数える
-    lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
-    # 0 や負の行・end が line より前の指定は、前後2行の余裕で原文の頭に寄せると通ってしまい、
-    # 指していない行を「照合済み」と見せる（2026-10-20 のレビュー）。原文の中の行だけを受け付ける
-    # end が無いか null なら1行だけ（null は前から通っていたので受け付け続ける）
-    first = q["line"]
-    last = first if q.get("end") is None else q["end"]
-    if not all(type(n) is int for n in (first, last)) or not 1 <= first <= last <= len(lines):
-        return False, [], 0, 0
-    start = max(1, first - 2)
-    end = min(len(lines), last + 2)
-    # ここから先は、検査を通った first・last だけを使う
-    # スペースでつないでから整えると、行頭の印は1行目のものしか消えない。2行目より後の「- 」が残り、
-    # 箇条書きにまたがる抜き書きが落ちた（penpenguin の記事・2026-10-17）。
-    # Markdown の原文に限り、行ごとに印を消した形でも照らす。Markdown の行頭の「- 」はリストの印で、
-    # HTML から起こした .md は段落が1行にまとまる。従来の形を残すのは、印ごと写した前からの抜き書きを落とさないため。
-    # 行頭の「- 」は負号のことがあり、消すと「- 5 mg」を「5 mg」と写した抜き書きまで通る（2026-10-26 のレビュー）。
-    # 拡張子では見分けられない。fetch.py は text/plain も .md で保存し、「- 5 mg」は Markdown としても
-    # 負号か印か決まらない（#19）。そこで norm() は数字の前の「- 」を消さず、_in_order() は負号の直後から
-    # 始まる抜き書きを通さない。数字で始まる項目は「- 」ごと写さないと照合できないが、符号を落とすよりよい
-    window = lines[start - 1:end]
-    regions = [norm(" ".join(window))]
-    if path.suffix.lower() == ".md":
-        regions.append(norm("\n".join(window)))
-    # 2段組の PDF は左右の段が1行に混ざり、何行かにまたがる文はそのままでは照合できない
-    # （Yoshida 2008 で起きた）。抜き書きを「…」で区切れば、区切りごとに順に照らす。
-    # 区切りはページにも「…」として残るので、省いたことが読む人に見える。
-    pieces = [norm(p) for p in q["text"].split("…") if norm(p)]
-    ok = bool(pieces) and any(_in_order(pieces, region) for region in regions)
-    c0 = max(1, q["line"] - CONTEXT_LINES)
-    c1 = min(len(lines), last + CONTEXT_LINES)
-    return ok, lines[c0 - 1:c1], c0, c1
+    """抜き書きが原文の指定の行（前後2行の余裕つき）にそのまま在るか。前後の文脈も返す。
+
+    照合の本体は _core.verify_quote_file。ここでは前後の行数を CONTEXT_LINES にして、
+    従来の4つ組（成否・前後の行・先頭の行番号・末尾の行番号）に戻す。
+    ページに見せる照合のため、「…」の省略の長さは制限しない（strict_omission=False）。
+    """
+    check = _core.verify_quote_file(src_dir, q, context_lines=CONTEXT_LINES, strict_omission=False)
+    return check.ok, check.context, check.c0, check.c1
 
 
 def _in_order(pieces: list[str], region: str) -> bool:
-    """区切りがどれも、前の区切りより後ろに region の中で現れるか。
-    数で始まる区切りは、負号の直後の位置では数えない（「- 5 mg」の中の「5 mg」を通さない・#19）"""
-    signed = [bool(SIGNED_NUMBER.match(p)) for p in pieces]
-    pos = 0
-    for piece, number in zip(pieces, signed):
-        at = region.find(piece, pos)
-        while at >= 0 and number and _after_minus(region, at):
-            at = region.find(piece, at + 1)
-        if at < 0:
-            return False
-        pos = at + len(piece)
-    return True
+    """区切りがどれも、前の区切りより後ろに region の中で現れるか（_core.in_order）。"""
+    return _core.in_order(pieces, region)
 
 
 def _after_minus(region: str, at: int) -> bool:
-    """region の at の直前（空白を除く）が負号か。英数字の直後のハイフンは語の一部なので負号にしない"""
-    head = region[:at].rstrip()
-    if not head.endswith(MINUS):
-        return False
-    # 空白をはさむ en dash は範囲（2019 – 2020）か挿入のダッシュ。負号の en dash は数に接する（–0.5）。
-    # ハイフンは空白があっても負号とする（Markdown の「- 5 mg」・#19）
-    if head.endswith("\u2013") and len(head) != at:
-        return False
-    return not WORD_CHAR.fullmatch(head[-2:-1] or " ")
+    """region の at の直前（空白を除く）が負号か（_core.after_minus）。"""
+    return _core.after_minus(region, at)
 
 
 def esc(s: str) -> str:

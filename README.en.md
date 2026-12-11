@@ -15,11 +15,9 @@ Gathering the explicit knowledge and know-how written in original sources, as ma
 The 2.0 major update puts the weight on what people read.
 It adds a detailed report that explains the field at the reader's level, and a dashboard that shows every investigation on one page.
 
-The 3.0 major update adds two things: stronger searching, and a way to put the gathered sources to use.
-For searching, it adds six questions that decide where to look, two-level digging that goes past the search results, a record of each primary source (`origin`), a record of dead ends, a freshness check, and a search for counter-evidence.
-For putting the sources to use, it also adds a companion skill, `imogui`, to this repository, which builds one argument from the original sources.
-imogui (literally "eating sweet potatoes") is named for digesting the raw sources that imozuru dug up into insights you can act on.
-It is not a GUI tool.
+The 3.0 major update expands the repository into a two-pillar release: stronger digging with `imozuru` and verified synthesis plus a Knowledge Map with the companion skill `imogui`.
+On the digging side, `imozuru` adds six route questions, two-level digging, primary-source (`origin`) and dead-end tracking, and progressively loaded gears (Gear 1 light search and Gear 2 deep search) while keeping its entry `SKILL.md` under 8,000 bytes for Claude Code, Codex CLI, and Antigravity.
+On the synthesis side, `imogui` (literally "eating sweet potatoes", not a GUI tool) turns collected raw sources into a ledger-verified editorial report (`view.html`) with numeric grounding, nonce audits, and a four-question blind test for single topics, and manages cross-topic insights and hierarchical `shelf.json` shelves for the Knowledge Map.
 
 Changes by version are listed in [CHANGELOG.md](CHANGELOG.md) (in Japanese).
 
@@ -90,6 +88,28 @@ Both take place within the limit of four rounds, and when one could not be done,
 
 The steps and a template for the request to the searchers are in `skills/imozuru/references/search-routes.md`.
 The reasons for each rule are in `skills/imozuru/references/theory.md`, but there is no record yet that measures the effect of the 3.0 changes in numbers.
+
+## Three-gear architecture and mechanical gates in 3.0
+
+In 3.0, `imozuru` starts at Gear 1 by default and automatically escalates to Gear 2 when the request requires current versions, recent developments, condition comparisons, or exhaustive coverage, or when a verified counter-evidence citation appears.
+Once Gear 2's saturation probe converges (`stop_candidate`) with at least two grounded independent primary origins, it automatically continues into Gear 3 synthesis without stopping for approval whenever the request asks for synthesis/decision material, verified counter-evidence exists, or two or more measurement series are recorded (use `init --no-auto-gear3` to stop after source collection).
+When sources are already collected or when working across multiple topics, users can invoke the companion skill `imogui` directly without any approval pause.
+
+| Gear / Skill | Main use | Budget cap | Mechanical gate cap | Manual |
+|---|---|---|---|---|
+| Gear 1 (`imozuru` light search) | Terms, central people, and venues | 2 to 6 sources, 3 min, 4 searchers | 1 (quote verification) | `references/gear1.md` |
+| Gear 2 (`imozuru` deep search) | Current versions, recent trends, comparisons, coverage | 6 to 20 sources, 15 min, 20 searchers | 4 | `references/gear2.md` |
+| Gear 3 (`imogui` single-topic synthesis) | Mechanisms, principles, assumption-failure synthesis & audit | 15 to 60 sources, 45 min, 40 searchers, 2 audit rounds | 9 | `references/gear3.md` |
+
+Workspaces are divided into four layers by mutability: Layer 1 holds immutable raw sources and provenance indexes (`sources/`, `fetch-log.jsonl`, `corpus.jsonl`), Layer 2 holds mutable search state and ledgers (`map.md`, `log.md`, `frontier.json`, `jobs/`, `ledger/`), Layer 3 holds the standard Markdown manuscript (`article.md`), and Layer 4 holds generated pages and watch logs (`extracts.json`, `digest.json`, `report.html`, `digest.html`, `view.html`, `view-audit.html`, `watch.tsv`, `watch-premises.jsonl`).
+
+In Gear 2, `corpus.py` tracks URLs across four states (`candidate`, `opened_unverified`, `fetch_attempted`, `saved_verified`) strictly from `fetch-log.jsonl` and `sources/`, while `frontier.py` selects the next branch deterministically without randomness.
+Each search attempt is recorded in an immutable directory by `jobs.py`, and stopping uses an independent two-route saturation probe (`frontier.py probe`) plus an unverified-entity check for names extracted from overview articles (`frontier.py entity`).
+Fetching also adds `fetch.py --wayback` for HTTP 404/410 fallback to Internet Archive snapshots, garbled-CJK detection for Xpdf `pdftotext` with `pdfminer.six` priority and `.pages.json` page indexes, and `image_locked` handoff records for image-heavy pages that require visual inspection.
+
+In Gear 3 (and single-topic `imogui`), `ledger.py` records facts, derived expressions, sealed predictions, assumptions, and rival explanations, and `article.py check` verifies the standard Markdown manuscript `article.md` against the ledger and raw sources to block unverified citations, ungrounded numbers or unit mismatches, missing rival blocks, and internal mechanism-word leaks.
+Calculations and reproductions run in experiment nodes (`experiment.py` T0 expression evaluation, T1 user-approved subprocess, or T2 isolated adapter) that never count as independent sources, and `audit.py` enforces nonce + planted-error audit packs, a four-question blind multiple-choice test, and four-state closure (`open`, `resolved`, `externally_blocked`, `budget_exhausted`) for high-priority counter-evidence tests.
+Verified manuscripts and ledgers are rendered by `view.py build` without calling any LLM into `view.html` (splitting oversized audit trails to `view-audit.html`) without overwriting `report.html`, `digest.html`, or `insight.html`, and `premises_watch.py` monitors approved feeds for updates touching a conclusion's premises.
 
 ## Install
 
@@ -203,18 +223,25 @@ Gaussian Splatting ってよく聞くけど全然わからない。論文とか�
 Results are saved to `~/research/<topic>/` in this form.
 
 ```
-map.md         question, short title, research points, terms, people, venues, source table, next leads
-log.md         per round: what was searched, what turned up, decisions and why
-sources/       saved sources
-extracts.json  extracts
-report.html    extract page
-queries.jsonl  every hit for every search query
-fetch-log.jsonl fetch record (URL and OK/FAIL)
-digest.json    explanation for the detailed report
-digest.html    detailed report (explanations at Lv1 to Lv3, plus the full search record)
-synthesis.json the source data of the argument imogui builds (when imogui is used)
-insight.md     insight report (when imogui is used)
-insight.html   insight report page (when imogui is used)
+map.md               question, short title, research points, terms, people, venues, source table, next leads
+log.md               per round: what was searched, what turned up, decisions and why
+sources/             saved sources (immutable)
+fetch-log.jsonl      fetch record (URL and OK/FAIL)
+corpus.jsonl         URL state index built from fetch logs and sources (Gear 2+)
+frontier.json        branch selection, issues, budget, and saturation probe state (Gear 2+)
+jobs/                immutable per-attempt search logs (Gear 2+)
+ledger/              facts, derived values, predictions, assumptions, rivals, experiments, and audit records (Gear 3)
+article.md           standard Markdown synthesis manuscript (Gear 3)
+extracts.json        extracts
+report.html          extract page
+queries.jsonl        every hit for every search query
+digest.json          explanation for the detailed report
+digest.html          detailed report (explanations at Lv1 to Lv3, plus the full search record)
+view.html            single-topic editorial insight report (oversized audit trail split to view-audit.html)
+watch-premises.jsonl user-approved premise-monitoring rules and alerts
+synthesis.json       argument source data for cross-topic or standalone imogui.py runs
+insight.md           cross-topic or standalone insight report (imogui.py)
+insight.html         cross-topic or standalone insight page (imogui.py)
 ```
 
 ## Reading and looking back
@@ -259,7 +286,7 @@ The "?" button at the top right opens the help, which explains each part of the 
 While a document is open, the button at the bottom left saves it as a PDF, and the speech-bubble button at the top right sends feedback to the author.
 The dashboard's labels are in Japanese.
 
-In 3.0, the dashboard also displays imogui insight reports and a Knowledge Map.
+In 3.0, the dashboard also displays imogui insight reports (`view.html`, `view-audit.html`, and `insight.html`) and a Knowledge Map.
 A circular toggle button at the top of the sidebar switches between imozuru (topic list and summary home) and imogui (insight list and Knowledge Map).
 The Knowledge Map renders hierarchical shelves defined in `shelf.json` (see below) and uncategorised topics as a zoomable nested circle-packing view, letting users jump directly to cross-topic insights or individual topics.
 When source files are updated after an insight report was built, an update badge (such as `原文 +N`) flags it for review.
@@ -288,8 +315,9 @@ The installed app opens without typing the passphrase.
 What imozuru gathers is the "points" of original sources, not summarised.
 Left as points, they can only be read side by side, and cannot be used as they are for judgement or design.
 So the companion skill imogui digests the sources saved locally (`sources/`) and turns the points into one argument.
-The design has two stages: imozuru digs, and imogui digests.
-imogui does not search the web or fetch sources.
+The design has two pillars: imozuru digs, and imogui digests.
+Invoking `/imogui` directly starts synthesis immediately without waiting for approval.
+For single topics, it uses the ledger + `article.md` + `view.html` engine (with a fast `--gear 2` lightweight mode that keeps strict quote and numeric checks while skipping the audit pack and blind test); for cross-topic synthesis and `shelf.json` Knowledge Map management, it uses the zero-dependency `imogui.py` script.
 
 When imogui builds an argument, it keeps to these five rules.
 
@@ -427,7 +455,7 @@ The record is assembled by machine from every hit of every query and from the fe
 - The searchers search the web, so the content of your question leaves your machine as search terms. Don't use the skill for research involving confidential or personal data.
 - The skill does not use ways around paywalls, and sources it cannot reach are reported as "not reached".
 - Saved sources are copies for reading locally, so please don't redistribute them.
-- The fetching scripts only fetch http(s) URLs, and never fetch local or internal addresses (127.0.0.1, 192.168.x.x and so on), so that a crafted URL in search results cannot read services running on your machine. Some VPN and proxy tools resolve even public site names to internal addresses, and then nothing can be fetched. Only in that case, set the environment variable `IMOZURU_ALLOW_PRIVATE=1` to turn this address check off. When using a proxy, the proxy resolves the hostname, so pinning the connection to a checked IP cannot prevent DNS rebinding.
+- The fetching scripts only fetch http(s) URLs, and never fetch local or internal addresses (127.0.0.1, 192.168.x.x and so on), so that a crafted URL in search results cannot read services running on your machine. Some VPN and proxy tools resolve even public site names to internal addresses, and then nothing can be fetched. Only in that case, set the environment variable `IMOZURU_ALLOW_PRIVATE=1` to turn this address check off. For proxy setups whose DNS returns addresses in `198.18.0.0/15` (benchmarking space), `IMOZURU_ALLOW_FAKE_IP=1` permits resolved hostnames in that range (never IP literals); both environment variables are user-only and must never be set by an agent. When using a proxy, the proxy resolves the hostname, so pinning the connection to a checked IP cannot prevent DNS rebinding.
 
 ## License
 

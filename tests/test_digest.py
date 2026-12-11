@@ -6,6 +6,7 @@ import io
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -248,6 +249,85 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(self.add([{"query": "q"}], "--round", "1"), 1)
         self.assertEqual(self.add([{"query": "q", "hits": []}]), 1)  # 周が無い
         self.assertFalse((self.topic / "queries.jsonl").exists())
+
+
+class QueriesJsonlRobustnessTests(unittest.TestCase):
+    """CONC-04: queries.jsonl への追記はロックの下で行い、1 行が壊れても記録の全体を読み続ける。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.topic = Path(tmp.name) / "topic"
+        self.topic.mkdir()
+        self.path = self.topic / "queries.jsonl"
+
+    def record(self, n):
+        return {"query": f"q{n}", "hits": [{"title": "t", "url": f"https://e.example/{n}"}]}
+
+    def test_load_jsonl_skips_broken_lines_and_says_so(self):
+        good = json.dumps(self.record(1)).encode("utf-8")
+        self.path.write_bytes(good + b"\n" + b'{"query": "cut' + b"\n" + b"\xff\xfe\n" + b"[1, 2]\n" + b"\n"
+                              + json.dumps(self.record(2)).encode("utf-8") + b"\r\n" + b'{"query": "last')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rows = digest.load_jsonl(self.path)
+        self.assertEqual([r["query"] for r in rows], ["q1", "q2"])
+        self.assertIn("queries.jsonl", err.getvalue())
+        self.assertIn("4 行", err.getvalue())
+
+    def test_a_clean_file_prints_no_warning(self):
+        self.path.write_text(json.dumps(self.record(1)) + "\n", encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(len(digest.load_jsonl(self.path)), 1)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(digest.load_jsonl(self.topic / "none.jsonl"), [])
+
+    def test_a_broken_last_line_does_not_stop_the_digest_from_reading_the_rest(self):
+        digest.append_records(self.topic, [digest.normalize_record(self.record(1), 0, "a")])
+        with self.path.open("ab") as f:
+            f.write(b'{"query": "cut off here')
+        digest.append_records(self.topic, [digest.normalize_record(self.record(2), 0, "a")])
+        with contextlib.redirect_stderr(io.StringIO()):
+            rows = digest.load_jsonl(self.path)
+        self.assertEqual([r["query"] for r in rows], ["q1", "q2"])
+
+    def test_concurrent_appends_never_interleave(self):
+        barrier = threading.Barrier(8)
+
+        def work(n):
+            barrier.wait()
+            for i in range(10):
+                digest.append_records(self.topic, [digest.normalize_record(self.record(n * 100 + i), 0, "w")])
+
+        threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rows = digest.load_jsonl(self.path)
+        self.assertEqual(len(rows), 80)
+        self.assertEqual(err.getvalue(), "")
+
+    def test_symlinked_queries_file_is_not_written(self):
+        target = self.topic.parent / "elsewhere.jsonl"
+        target.write_text("", encoding="utf-8")
+        try:
+            self.path.symlink_to(target)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"Symlinks unavailable: {exc}")
+        with self.assertRaises(OSError):
+            digest.append_records(self.topic, [digest.normalize_record(self.record(1), 0, "a")])
+        self.assertEqual(target.read_text(encoding="utf-8"), "")
+
+    def test_records_from_chain_log_use_the_same_locked_path(self):
+        work = {"id": "https://openalex.org/W1", "display_name": "Paper", "doi": "https://doi.org/10.1/x"}
+        chain.log(str(self.topic), 1, "cites", "W9", [work])
+        chain.log(str(self.topic), 1, "cites", "W9", [work])
+        self.assertEqual(len(digest.load_jsonl(self.path)), 2)
+        self.assertTrue((self.topic / ".queries.jsonl.lock").exists())
 
 
 class FetchLogTests(unittest.TestCase):

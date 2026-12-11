@@ -64,6 +64,9 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote, urlsplit
 
 SCHEMA_VERSION = 1
+# check / build / catalog が読める synthesis.json のバージョン。v3 の資産（schema_version 2、またはバージョンの欠落）も同じ検査に通す
+READABLE_SCHEMA_VERSIONS = (1, 2)
+PAGES_INDEX_SUFFIX = ".pages.json"  # PDF の付属の索引。原文ではない（imozuru の _core.is_sidecar_index と同じ条件）
 SHELF_VERSION = 1
 SHELF_FILENAME = "shelf.json"
 INSIGHTS_DIRNAME = "insights"
@@ -171,6 +174,8 @@ def resolve_source(sources_real: Path, rel) -> tuple[Path | None, str]:
         return None, "制御文字か Bidi 制御文字を含む"
     if "\\" in rel or ":" in rel:
         return None, "バックスラッシュかコロンを含む"
+    if rel.endswith(PAGES_INDEX_SUFFIX):
+        return None, "ページ索引（.pages.json）は原文でない"
     if rel.startswith("/") or Path(rel).is_absolute() or PureWindowsPath(rel).drive or PureWindowsPath(rel).anchor:
         return None, "絶対パス"
     if any(part in ("", "..") for part in rel.split("/")):
@@ -201,7 +206,8 @@ def sources_snapshot(sources_real: Path | None) -> str:
         cur_dir = Path(dirpath)
         rel_dir = "" if cur_dir == base else cur_dir.relative_to(base).as_posix()
         for fname in sorted(files):
-            if fname.startswith("."):
+            # <名前>.pages.json は PDF の付属の索引で原文ではない。imozuru 側の _core.sources_snapshot と本数・ハッシュをそろえる
+            if fname.startswith(".") or fname.endswith(PAGES_INDEX_SUFFIX):
                 continue
             full = cur_dir / fname
             if os.path.islink(full):
@@ -365,6 +371,35 @@ def _no_dup(pairs):
 
 def _no_constant(name):
     raise ValueError(f"JSON に使えない値: {name}")
+
+
+def _slug_ref(item) -> str | None:
+    """トピックの参照（slug の文字列、または {slug|topic|id: 文字列}）から slug の文字列を取る。取れなければ None"""
+    if isinstance(item, dict):
+        item = next((item[k] for k in ("slug", "topic", "id") if isinstance(item.get(k), str)), None)
+    return item if isinstance(item, str) else None
+
+
+def normalize_compat(data: dict) -> dict:
+    """v3 の synthesis.json（schema_version 2）を、検査と組み立てが読む v1 の形へ写した写しを返す。
+
+    Why: 設計書は「v3 の synthesis.json は引き続き check と build ができる」と約束している。v2 は thesis を文字列でも持ち、
+    topics を {slug|topic|id} のオブジェクトで持つ。バージョンが 1 か欠落のときは何も変えず、v1 の厳格な検査をそのまま当てる。
+    元の dict は変更しない（check は読み取り専用）。core_mechanism が無い thesis は、statement を中心の機構にも使う。
+    """
+    if type(data.get("schema_version")) is not int or data["schema_version"] != 2:
+        return data
+    out = dict(data)
+    thesis = out.get("thesis")
+    if isinstance(thesis, str):
+        out["thesis"] = {"statement": thesis, "core_mechanism": thesis}
+    elif isinstance(thesis, dict) and not is_text(thesis.get("core_mechanism")) and is_text(thesis.get("statement")):
+        out["thesis"] = {**thesis, "core_mechanism": thesis["statement"]}
+    topics = out.get("topics")
+    if isinstance(topics, list):
+        # 取れない要素は、そのまま残して Analysis の検査に「安全なトピック名でない」と言わせる
+        out["topics"] = [_slug_ref(t) or t for t in topics]
+    return out
 
 
 def load_synthesis(path: Path) -> dict:
@@ -777,8 +812,10 @@ class Analysis:
 
     # 検査1: 形と文字の安全
     def _top(self, d: dict) -> None:
-        if d.get("schema_version") != SCHEMA_VERSION or type(d.get("schema_version")) is not int:
-            self.err(1, "schema_version", f"{SCHEMA_VERSION}（整数）である必要がある")
+        version = d.get("schema_version")
+        # バージョンの欠落は v1 以前の資産として通す。ただし "1" や 99 や true は通さない
+        if "schema_version" in d and (type(version) is not int or version not in READABLE_SCHEMA_VERSIONS):
+            self.err(1, "schema_version", f"{' か '.join(map(str, READABLE_SCHEMA_VERSIONS))}（整数）である必要がある")
         for key in ("title", "question", "period"):
             if not is_text(d.get(key)):
                 self.err(1, key, "空でない文字列である必要がある")
@@ -1848,7 +1885,7 @@ def _catalog_entry(research_real: Path, d: Path, slug: str, location: str, *, cr
     synth_p = d / "synthesis.json"
     if synth_p.is_file() and not os.path.islink(synth_p):
         try:
-            sdata = load_synthesis(synth_p)
+            sdata = normalize_compat(load_synthesis(synth_p))
             meta["title"] = sdata.get("title", "") if isinstance(sdata.get("title"), str) else ""
             meta["question"] = sdata.get("question", "") if isinstance(sdata.get("question"), str) else ""
             th = sdata.get("thesis")
@@ -1994,7 +2031,7 @@ def _analyze(args) -> tuple[Analysis, Path]:
     if getattr(args, "research_dir", None):
         topic_real, synth, _ = _paths(args, sources=False)
         research_real = _research_root(args.research_dir)
-        data = load_synthesis(synth)
+        data = normalize_compat(load_synthesis(synth))
         raw_topics = data.get("topics")
         if not isinstance(raw_topics, list) or not raw_topics:
             raise CliError("--research-dir を使う横断モードでは synthesis.json に topics（1件以上の配列）が必要")
@@ -2002,7 +2039,7 @@ def _analyze(args) -> tuple[Analysis, Path]:
         smap, probs = resolve_topic_sources(research_real, valid_list)
         return Analysis(data, None, "sources", sources_map=smap, topic_errors=probs).run(), topic_real
     topic_real, synth, src = _paths(args, sources=True)
-    data = load_synthesis(synth)
+    data = normalize_compat(load_synthesis(synth))
     label = src.relative_to(topic_real).as_posix() if src is not None else "sources"
     return Analysis(data, src, label).run(), topic_real
 

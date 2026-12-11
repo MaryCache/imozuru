@@ -10,44 +10,39 @@ imozuruのバージョンごとの変更を記録します。
 
 ## [未公開]
 
-## [3.0.0] - 2026-12-06
+## [3.0.0] - 2026-12-11
 
 ### 追加
 
 - `skills/imozuru/LICENSE` に MIT License を同梱し、`SKILL.md` の frontmatter に `license: MIT` を追加しました。APM や手動で `skills/imozuru/` だけをコピーしたときも、ライセンス文が一緒に配布されるようにします。
-- 相棒スキル `skills/imogui/`（`SKILL.md`・`references/synthesis-method.md`・`references/schema-and-checks.md`・`scripts/imogui.py`・`LICENSE`）を同梱しました。`imozuru` が集めた原文（`sources/`）や手元の一次資料から、一本の論（`insight.md`・`insight.html`）を組みます。
-  - 論は、観測・機構・原理の3層への束ね直し、事実を読む前の予測の登録、最強形の対立説明、前提が崩れたときの結論の変化、独立した文脈での監査を通して組みます。
-  - `scripts/imogui.py`（`init`・`check`・`build`・`catalog`・`shelf`）は、`synthesis.json` を10の検査にかけます。事実の引用を `sources/` の原文へ行番号つきで照合し、1つでも落ちると `insight.md` と `insight.html` を書きません。Python 3.10 以上の標準ライブラリだけで動き、`imozuru` のスクリプトを読み込まないため、`--sources` で指した手元の資料だけでも使えます。
-  - 複数の調査トピックを横断して共通原理を引き上げる3層構成（トピックの原文・`shelf.json` による親子の棚・`insights/<slug>/` の横断洞察）に対応しました。`catalog` で既存の洞察と原文の更新（stale）を一覧し、`shelf` で物理フォルダを動かさずに親子カテゴリと多重所属を管理できます。
-  - プロファイルは `light`・`standard`（既定）・`deep` の3つです。
-- 探索ルートと検索役の掘り方をまとめた `skills/imozuru/references/search-routes.md` を追加しました。`SKILL.md` の「0周目」「2. たどる」「3. 周の終わりの判断」から参照します。
-  - 検索語より先に、答えが載っている場所を6つの問い（R1〜R6）で決めます。
-  - 検索役は検索結果の抜粋で止めず、本文を開いて2階層まで掘り、二次資料は一次資料の URL（`origin`）まで遡ります。同じ一次資料を引き写した資料は1つの出典系統と数えます。
-  - 探したが無かった場所を行き止まりとして記録し、次の周へ引き継ぎます。
-  - 止める前に、鮮度確認（既出の最新公開日より後の資料を日付順に並ぶ場で探す）と反証探索を1回ずつ行います。
-- `fetch.py` と `ingest.py` に `--origin`（一次出典の URL か「不明」）と `--published`（`YYYY`・`YYYY-MM`・`YYYY-MM-DD` か「不明」）を追加しました。指定したときだけ `fetch-log.jsonl` に `origin` と `published` を記録し、値が不正なときは通信の前に終了コード 2 で止まります。`ingest.py --inbox` では、各ファイルの `.meta.json` に同じ2つを書けます。
-- `digest.py add` の検索記録に、任意の `route`（探索ルートの id）と `deadends`（探したが無かった場所）を追加しました。`digest.html` には、検索語の横にルートが、調査記録の末尾に「見つからなかった場所（行き止まり）」の一覧が出ます。どちらも無い記録は、従来と同じ形で保存されます。
-- `report.py` が、抜き書きのページ（`report.html`）の引用の下に、一次出典を「一次出典」として表示するようにしました。`extracts.json` の引用に任意の `origin` を書くこともできます。
-- `dashboard.py` に `imogui` 側の閲覧導線と知識の地図を追加しました。
-  - 各調査の `insight.html`・`insight.md` と、横断洞察 `insights/<slug>/insight.{html,md}` を一覧・詳細・束の書き出し（`--bundle`）・配信（`--serve`）に含め、生成後に原文が更新された洞察には更新バッジ（`原文 +N` 等）を表示します。
-  - サイドバー上部の円形切替ボタンで `imozuru`（調査一覧・集計ホーム）と `imogui`（洞察一覧・虫食いロゴ・知識の地図）を切り替えられるようにしました。知識の地図では `shelf.json` の階層と未分類の束をズーム包含円図譜で俯瞰し、共通原理やトピックへ直接移動できます。
-  - ダッシュボードおよび生成文書（`skin.py`・`imogui.py`）に、コルク板と象牙台紙に馴染むカスタムスクロールバーを追加しました。
-- `imogui` と、3.0 のサーチ強化の試験（`tests/test_imogui.py`・`tests/test_v3_search.py`）を追加しました。
+- 探索の `imozuru` と統合・洞察の相棒スキル `imogui` の2枚看板構成と、3段階ギア（Gear 1・Gear 2・Gear 3）の段階ロード文書（`skills/imozuru/references/gear1.md`・`gear2.md`・`gear3.md`）を追加しました。
+  - `skills/imozuru/SKILL.md` と `skills/imogui/SKILL.md` の両方を 8,000 バイト未満（Codex 互換）へ収め、機械ゲート上限を `1 / 4 / 9`（`_core.py` の `GEAR_GATE_CAPS`・`GEAR_GATES`）に固定しました。
+  - ワークスペースを不変原文（層1）・可変探索と台帳（層2）・標準 Markdown 原稿（層3）・生成ページと監視（層4）の4層へ整理しました。
+- 探索ルートと検索役の掘り方をまとめた `skills/imozuru/references/search-routes.md` を追加しました。
+  - 検索語より先に答えが載っている場所を6つの問い（R1〜R6）で決め、本文を開いて2階層まで掘り、二次資料は一次資料の URL（`origin`）まで遡ります。行き止まり（`deadends`）の引き継ぎ・鮮度確認・反証探索も組み込みました。
+- `fetch.py`・`ingest.py`・`digest.py`・`report.py`・`chain.py` を強化しました。
+  - `fetch.py`・`ingest.py`: `--origin` と `--published` を追加し、`fetch.py` に HTTP 404・410 時の Internet Archive 保存コピー取得（`--wayback`）、Xpdf `pdftotext` の日本語 PDF 文字化け検出と `pdfminer.six` 優先切替およびページ索引（`.pages.json`・`pdf_state` 記録、#28）、本文が画像中心のページの `image_locked` 判定と `handoff` 出力（#29）、および `IMOZURU_ALLOW_FAKE_IP=1`（`198.18.0.0/15` に解決されるドメイン名のみ許可・IP リテラル不可）を追加しました。
+  - `digest.py add` に `route` と `deadends`、`report.py` に引用下の一次出典表示、`chain.py` に `--log <topic_dir> --round <周>` を追加しました。
+- Gear 2（深い探索）向けスクリプト群を追加しました。
+  - `scripts/corpus.py`: `fetch-log.jsonl` と `sources/` の実ファイルから URL を4状態（`candidate`・`opened_unverified`・`fetch_attempted`・`saved_verified`）で索引化し、内容ハッシュと来歴を照合します。
+  - `scripts/jobs.py`: 探索試行を `jobs/<job_id>/<attempt_id>/` の不変ディレクトリへ原子的に記録します。
+  - `scripts/frontier.py`: 決定的枝選択（`next`）・依頼文生成（`brief`）・貸出と観測記録（`lease`・`record`）・予測封印（`seal-prediction`）・空振り3分類と解凍（`thaw`）・別角度の枝生成（`gen`）・総覧記事からの未検証対象抽出（`entity`）・独立2経路の飽和プローブ（`probe`）・昇格判定（`escalate`）を提供します。飽和プローブ収束かつ独立一次根拠2系統以上で、統合依頼・照合済み反証・2系列以上の測定があれば確認待ちせず Gear 3 へ自動昇格します（`init --no-auto-gear3` で抑止可能）。
+- 相棒スキル `skills/imogui/` と Gear 3（洞察・監査・出力）向けスクリプト群を追加しました。
+  - 単一トピックの主力として、`scripts/ledger.py`（事実・有理数／`Decimal` 派生式・予測封印・前提・対立説明、`verify --json` 対応）、`scripts/article.py`（標準 Markdown 原稿 `article.md` の引用・数値と単位・対立説明・内部語漏れ・`chart` 検査）、`scripts/experiment.py`（T0/T1/T2 実験ノード・AST 数値リテラル検査、`verify --json` 対応）、`scripts/audit.py`（前提監査・乱数 nonce と植えた誤りの監査パック・4問選択式盲検・高優先反証課題の4状態終結・最終判定再導出）、`scripts/view.py`（LLM 非呼び出しのエディトリアル `view.html` 生成・上限超過証跡の `view-audit.html` 分離・既存 HTML 非上書き、急ぎ向けの軽量 `--gear 2` モード対応）、`scripts/adapter.py`（任意の並列回収と許可トピック限定の外部異系統 CLI 監査）、`scripts/premises_watch.py`（承認制の前提変化監視 `watch-premises.jsonl`）を提供します。
+  - 複数トピック横断と棚管理として、ゼロ依存の `skills/imogui/scripts/imogui.py`（`init`・`check`・`build`・`catalog`・`shelf`）を提供します。物理フォルダを動かさずに `shelf.json` の階層棚と `insights/<slug>/` の横断洞察（10の機械検査・`stale` 検知）を管理でき、`skills/imogui/` 単独コピー時のフォールバックとしても動作します。
+- `dashboard.py` に `imogui` 側の閲覧導線（`view.html`・`view-audit.html`・`insight.html`・`article.md`・`insight.md` の表示・束書き出し・配信、単一トピックでの `view.html` 優先、原文更新バッジ）、サイドバー上部の円形切替ボタンと虫食いロゴ、ズーム包含円図譜による知識の地図（`shelf.json` 連携）、およびカスタムスクロールバーを追加しました。
+- 各モジュールの単体・統合・逆境・文書契約テスト群（`tests/test_imogui.py`・`tests/test_v3_search.py`・`tests/test_*_w*.py`・`tests/test_docs.py`）を追加しました。
 
 ### 変更
 
-- `skills/imozuru/SKILL.md`・`references/tools.md`・`references/theory.md` に、3.0 のサーチ強化を反映しました。`theory.md` には、各決まりを入れた理由を追記しています（設計上の理由で、効果を数字で測った記録はまだありません）。
-- 開発用のスクリプト `make_textures.py` と `make_guide_shots.py` を、`skills/imozuru/scripts/` からリポジトリ直下の `tools/` へ移しました。スキルを入れた人の手元には不要なため、配布するスキルのフォルダから外しています。
-- 配布物のコメントと試験のコメントから、個人的な経緯の記述を整理しました。
+- 開発用のスクリプト `make_textures.py` と `make_guide_shots.py` を、`skills/imozuru/scripts/` からリポジトリ直下の `tools/` へ移しました。
+- `README.md`・`README.en.md`・`skills/imozuru/SKILL.md`・`skills/imogui/SKILL.md`・`references/`・`.claude-plugin/{plugin,marketplace}.json` を 3.0 の2枚看板構成へ同期しました。
+- 配布物のコメント・評価データ・試験から個人的な経緯や固有スキル名の記述を整理しました。
 
 ### 修正
 
-- 文字コードを指定せずにテキストを読み書きする箇所があり、`EncodingWarning`（`python3 -X warn_default_encoding` で出る警告）の元になっていたため、`encoding="utf-8"` を明示しました（`report.py` と試験）。スクリプトに指定の無い読み書きが残っていないことを確かめる試験も追加しています。
-- セキュリティと品質の横断監査を受け、次の堅牢化を行いました。
-  - `watch.py`: フィード取得・更新の安全処理（サイズ上限・SSRF／不正URL検証・XML の安全な読み取り）を強化しました。
-  - `dashboard.py`: 配信（`--serve`）・知識の地図・静的出力のファイル境界・CSP・Escape キー処理・カスタムスクロールバーおよびアクセシビリティ（`prefers-reduced-motion` 等）を修正しました。
-  - `imogui.py`: 予約スラグ（`none`・`null`）の拒否、横断モードでの重複原文ハッシュの出典系統統合、および HTML メタ抽出の境界処理を強化しました。
-  - `fetch.py`・`ingest.py`: 入力検証と安全なエラー処理を補強しました。
+- 文字コードを指定せずにテキストを読み書きする箇所を `encoding="utf-8"` へ統一し、`EncodingWarning` を検出する試験を追加しました。
+- セキュリティ横断監査と異系統コードレビューに基づき、`watch.py`・`dashboard.py`・`imogui.py`・`fetch.py`・`ingest.py` の入力境界・SSRF・CSP・アクセシビリティを堅牢化し、同名ファイル上書き時の原文ハッシュ来歴照合、同一試行の並行 `commit` 排他、期限切れ試行による再貸出 lease 破壊防止、数値の単位・文脈照合、`open-test` 外因証明の `--target-url` 照合、飽和プローブの2経路必須検査、盲検の初回試行番号・改稿必須検証、および `view.html` のエディトリアル組版・モバイル SVG 表示・DOM ノード上限収束を修正しました。
 
 ## [2.3.3] - 2026-11-26
 
