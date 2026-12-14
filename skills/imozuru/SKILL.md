@@ -2,12 +2,11 @@
 name: imozuru
 description: |
   知らない分野を用語・中心人物・媒体から引用・著者をたどる芋づる式で掘り、原文を要約せず ~/research/{話題}/sources/ に保存する探索スキル。
-  軽い調べは Gear 1、現行版・条件比較・網羅は Gear 2（深い探索）へ自動昇格し、探索収束後に反証・複数測定・統合依頼が揃えば相棒スキル imogui と共通の洞察手順（Gear 3）へ進む。
-  見張りでは map.md の媒体（Qiita・Zenn・note・YouTube・ブログ・arXiv）の新着を RSS で原文冒頭つきで並べる。
-  使用:「芋づる式に調べて」「キャッチアップしたい」「論文・先行研究を漁って」「原典を探して」「原文で落として」「現行版・最新動向を深く調べて」「比較して網羅して」「〇〇の新着見て」「/imozuru」「/imozuru watch」、
-  "dig into this field", "literature dive", "deep search with primary sources", "what's new in X this week"。
+  軽い調べは Gear 1、現行版・条件比較・網羅は Gear 2 へ自動昇格し、収束後に反証・複数測定・統合依頼が揃えば imogui 共通の Gear 3 へ進む。見張りでは map.md 媒体の新着を RSS で並べる。
+  使用:「芋づる式に調べて」「論文・先行研究を漁って」「原典を原文で落として」「最新動向を比較・網羅して」「〇〇の新着見て」「/imozuru」「/imozuru watch」、"literature dive", "deep search with primary sources"。
   除外: 答えが1つの事実確認／手元 PC 内資料検索／集めた原文からの洞察・知識の地図作成（→ imogui）。
 license: MIT
+compatibility: Python 3.10+ (standard library for core; optional playwright for access.py)
 ---
 
 # imozuru
@@ -18,7 +17,7 @@ imozuru は知らない分野を言葉を知らないところから原文まで
 
 ## ギアの選び方
 
-調べ方は3つのギアに分かれ、既定は Gear 1 から始め、昇格したときだけ上の文書を読む（初回から Gear 2 条件を満たす場合は `--gear 2` で開始できる）。
+既定は Gear 1 から始め、昇格時のみ上位文書を読む（初回から条件を満たせば `--gear 2` で開始可）。
 
 | ギア | 使う場面 | 予算の天井 | ゲートの上限 | 読む文書 |
 |---|---|---|---|---|
@@ -71,6 +70,7 @@ python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_d
 - `scripts/ingest.py <sources_dir> (--file <path> [--name <名>] [--url <URL>] [--origin <URL|不明>] [--published <日付|不明>] | --inbox <dir>) [--short-ok]`: 保存資料の検証付き取り込み。
 - `scripts/report.py <topic_dir> [--check]`・`scripts/digest.py <topic_dir> [--check]`: 引用照合と HTML 生成。`digest.py add` で検索結果を `queries.jsonl` へ追加。
 - `scripts/dashboard.py [research_dir] [--bundle <dir>]`・`scripts/watch.py add|list|check`・`scripts/chain.py find|refs|cites|author [--log <topic_dir> --round N]`。
+- `scripts/scholar.py search`・`scripts/biblio.py export|prisma|queue`: 学術DB横断検索・BibTeX/RIS・PRISMA-S記録・未取得キュー生成（本人契約TDM/ブラウザ連携 `scripts/access.py` を含め詳細は `references/tools.md`）。
 
 Gear 2・3 の各スクリプト（`corpus.py`・`jobs.py`・`frontier.py`・`ledger.py`・`article.py`・`experiment.py`・`audit.py`・`view.py`・`adapter.py`・`premises_watch.py`）は昇格時に読む `gear2.md`・`gear3.md` に記載。
 

@@ -243,7 +243,8 @@ def regenerate_hint(doc: str | None) -> str:
 # 調査の文書として一覧に出す名前と見出し。旧世代（insight・digest・report）と v4 の統合ビュー・原稿が並んで出る
 DOC_FILES = (("insight.html", "洞察レポート"), ("view.html", "統合ビュー"), ("view-audit.html", "監査証跡"),
              ("digest.html", "詳細レポート"), ("report.html", "抜き書き"), ("insight.md", "insight.md"),
-             ("article.md", "article.md"), ("map.md", "map.md"), ("log.md", "log.md"))
+             ("article.md", "article.md"), ("prisma-s.md", "PRISMA-S探索記録"),
+             ("map.md", "map.md"), ("log.md", "log.md"))
 
 
 def primary_doc_of(t: dict) -> str | None:

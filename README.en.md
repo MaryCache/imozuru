@@ -19,6 +19,9 @@ The 3.0 major update expands the repository into a two-pillar release: stronger 
 On the digging side, `imozuru` adds six route questions, two-level digging, primary-source (`origin`) and dead-end tracking, and progressively loaded gears (Gear 1 light search and Gear 2 deep search) while keeping its entry `SKILL.md` under 8,000 bytes for Claude Code, Codex CLI, and Antigravity.
 On the synthesis side, `imogui` (literally "eating sweet potatoes", not a GUI tool) turns collected raw sources into a ledger-verified editorial report (`view.html`) with numeric grounding, nonce audits, and a four-question blind test for single topics, and manages cross-topic insights and hierarchical `shelf.json` shelves for the Knowledge Map.
 
+The 3.1 update extends imozuru to academic domains dominated by subscription journals (such as biology, neuroscience, and the humanities) with two separate layers: a Python standard-library core (`scholar.py` and `biblio.py`) and an independent opt-in acquisition layer (`access.py`) for users with legitimate institutional or personal subscriptions.
+Out of the box, it provides cross-database search across seven open scholarly APIs, BibTeX/RIS export, PRISMA-S 16-item search logs, and a paywall queue; only when a user reviews the terms and explicitly opts in does it query official publisher TDM APIs and a dedicated institutional-SSO browser profile within the user's entitled scope.
+
 Changes by version are listed in [CHANGELOG.md](CHANGELOG.md) (in Japanese).
 
 The name comes from *imozuru-shiki* (芋づる式), the Japanese idiom for things coming up one after another, like sweet potatoes pulled up on a single vine.
@@ -111,6 +114,34 @@ In Gear 3 (and single-topic `imogui`), `ledger.py` records facts, derived expres
 Calculations and reproductions run in experiment nodes (`experiment.py` T0 expression evaluation, T1 user-approved subprocess, or T2 isolated adapter) that never count as independent sources, and `audit.py` enforces nonce + planted-error audit packs, a four-question blind multiple-choice test, and four-state closure (`open`, `resolved`, `externally_blocked`, `budget_exhausted`) for high-priority counter-evidence tests.
 Verified manuscripts and ledgers are rendered by `view.py build` without calling any LLM into `view.html` (splitting oversized audit trails to `view-audit.html`) without overwriting `report.html`, `digest.html`, or `insight.html`, and `premises_watch.py` monitors approved feeds for updates touching a conclusion's premises.
 
+## Academic DB search and subscription-based paper access in 3.1
+
+Searching free preprints such as arXiv alone tends to miss primary literature in fields where subscription journals are the norm, including biology, neuroscience, and the humanities.
+To address this without adding core dependencies, 3.1 splits academic search into two layers: a standard-library core (`scholar.py` and `biblio.py`) and an independent opt-in layer (`access.py`) that only users with legitimate subscriptions enable.
+
+In the core layer, `scholar.py` queries seven open academic databases in a single command (OpenAlex, Crossref, PubMed, Semantic Scholar, arXiv, J-STAGE, and CiNii Research), deduplicates records deterministically in three tiers (normalized DOI/arXiv ID, external IDs, and title + first-author surname + year), and writes a unified bibliography to `candidates.jsonl`.
+It supports domain presets (`--preset bio|neuro|humanities|ja|all`) and logging to `queries.jsonl` (`--log`), degrading gracefully without stopping the remaining databases when a single provider returns a transient error or when a CiNii Research app ID is not set.
+
+Also in the core layer, `biblio.py` operates completely offline to export BibTeX (`bibliography.bib`) and RIS (`bibliography.ris`) from `candidates.jsonl` and saved sources, and compiles PRISMA-S 16-item search logs (`prisma-s.md` and `prisma-s.json`) directly from the underlying logs.
+Paywalled articles that could not be fetched via free open access can be exported by `biblio.py queue` into `paywall-queue.json` and `inbox/<stem>.meta.json` templates, so the user can save PDFs manually and merge them into verified `sources/` with `ingest.py --inbox`.
+
+For users with institutional or personal subscriptions, the independent opt-in layer `access.py` is fail-closed by default: it only runs on topics where the user has reviewed the terms and manually executed `init-config` with `--i-accept-terms` plus the desired route flags (`--allow-tdm-api`, `--allow-browser-session`), trying the permitted official TDM APIs (Elsevier, Springer Nature, and Wiley) and a dedicated persistent Playwright browser logged in via institutional SSO in order.
+The dedicated browser never attaches to the user's daily browser; it runs an owner-only persistent profile (`--profile`) with the OS sandbox enabled, Pipe transport, WebSocket blocking, and per-redirect destination checks, merging fetched full text and journal metadata into `sources/` through the same verification and provenance pipeline as `fetch.py`.
+It never connects to pirate sites, never bypasses paywalls, and never solves CAPTCHAs automatically—if a CAPTCHA or expired login is detected, the loop stops immediately and falls back to manual ingestion.
+
+```sh
+# Core layer (Python standard library only)
+python3 skills/imozuru/scripts/scholar.py search "synaptic plasticity" --preset neuro --topic ~/research/neuro --log --round 1 --route R1
+python3 skills/imozuru/scripts/biblio.py queue ~/research/neuro
+python3 skills/imozuru/scripts/biblio.py export ~/research/neuro --format both --scope saved
+python3 skills/imozuru/scripts/biblio.py prisma ~/research/neuro
+
+# Opt-in layer (only after the user reviews the terms and enables it manually)
+python3 skills/imozuru/scripts/access.py init-config ~/research/neuro --allow-tdm-api --allow-browser-session --i-accept-terms
+python3 skills/imozuru/scripts/access.py login --url https://link.springer.com/
+python3 skills/imozuru/scripts/access.py fetch ~/research/neuro --from-queue --max-items 10
+```
+
 ## Install
 
 ### As a Claude Code plugin
@@ -199,8 +230,10 @@ The scripts run on the Python 3.10+ standard library alone, and use the followin
 | `tesseract` language data `jpn` and `jpn_vert` | Reading Japanese scans, both horizontal and vertical (used automatically when installed; set `IMOZURU_OCR_LANG`, e.g. `jpn+eng`, to choose) | OCR runs in English only; a Japanese PDF reports `FAIL` because the recognition confidence is low |
 | `yt-dlp` | Downloading YouTube captions | Videos report `FAIL` |
 | [ax](https://github.com/yusukebe/ax) | Turning HTML into Markdown | Falls back to the standard library and extracts the text only (ax keeps headings and tables better) |
+| `playwright` (Python package and Chromium) | Running `access.py` with an institutional-SSO dedicated browser (optional opt-in) | Skips the browser route and runs with free OA, official TDM APIs, or `biblio.py queue` + manual `inbox/` ingestion |
 
 `chain.py`, which follows citations, uses the [OpenAlex](https://openalex.org/) API, and no API key is needed.
+Both `scholar.py` and `chain.py` run on the Python standard library alone; all environment variables for Polite Pool contact, rate-limit relief, and CiNii Research (`IMOZURU_MAILTO`, `IMOZURU_OPENALEX_API_KEY`, `IMOZURU_NCBI_API_KEY`, `IMOZURU_S2_API_KEY`, and `IMOZURU_CINII_APPID`) are optional, and Playwright plus Chromium are needed only when using the dedicated institutional-SSO browser in `access.py`.
 
 ## Usage
 
@@ -235,6 +268,12 @@ article.md           standard Markdown synthesis manuscript (Gear 3)
 extracts.json        extracts
 report.html          extract page
 queries.jsonl        every hit for every search query
+candidates.jsonl     deduplicated unified bibliography from 7 academic DBs (scholar.py)
+bibliography.bib     BibTeX bibliography export (biblio.py export)
+bibliography.ris     RIS bibliography export (biblio.py export)
+prisma-s.md          PRISMA-S 16-item search log (biblio.py prisma; also writes prisma-s.json)
+paywall-queue.json   queue of unfetched paywalled papers (biblio.py queue; also writes inbox/*.meta.json templates)
+access-config.json   per-topic opt-in access config (access.py init-config; fail-closed by default)
 digest.json          explanation for the detailed report
 digest.html          detailed report (explanations at Lv1 to Lv3, plus the full search record)
 view.html            single-topic editorial insight report (oversized audit trail split to view-audit.html)
@@ -290,6 +329,7 @@ In 3.0, the dashboard also displays imogui insight reports (`view.html`, `view-a
 A circular toggle button at the top of the sidebar switches between imozuru (topic list and summary home) and imogui (insight list and Knowledge Map).
 The Knowledge Map renders hierarchical shelves defined in `shelf.json` (see below) and uncategorised topics as a zoomable nested circle-packing view, letting users jump directly to cross-topic insights or individual topics.
 When source files are updated after an insight report was built, an update badge (such as `原文 +N`) flags it for review.
+In 3.1, the dashboard (`dashboard.py`) also includes the PRISMA-S search log (`prisma-s.md`) generated by `biblio.py prisma` in each topic's documents, bundle export (`--bundle`), and serving (`--serve`), while excluding internal record and configuration files such as `candidates.jsonl`, `paywall-queue.json`, and `access-config.json` from bundles.
 
 ### On a phone
 
@@ -456,6 +496,7 @@ The record is assembled by machine from every hit of every query and from the fe
 - The skill does not use ways around paywalls, and sources it cannot reach are reported as "not reached".
 - Saved sources are copies for reading locally, so please don't redistribute them.
 - The fetching scripts only fetch http(s) URLs, and never fetch local or internal addresses (127.0.0.1, 192.168.x.x and so on), so that a crafted URL in search results cannot read services running on your machine. Some VPN and proxy tools resolve even public site names to internal addresses, and then nothing can be fetched. Only in that case, set the environment variable `IMOZURU_ALLOW_PRIVATE=1` to turn this address check off. For proxy setups whose DNS returns addresses in `198.18.0.0/15` (benchmarking space), `IMOZURU_ALLOW_FAKE_IP=1` permits resolved hostnames in that range (never IP literals); both environment variables are user-only and must never be set by an agent. When using a proxy, the proxy resolves the hostname, so pinning the connection to a checked IP cannot prevent DNS rebinding.
+- `access.py init-config --i-accept-terms` and `access.py login` are user-only operations that the user runs manually after reviewing institutional and publisher terms of use (never run by an agent); keep fetched papers strictly within personal research use under your subscription terms.
 
 ## License
 

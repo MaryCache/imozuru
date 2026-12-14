@@ -13,6 +13,7 @@ fetch.py・watch.py・report.py・dashboard.py が、それぞれ写して持っ
 5. sources/ の本数とハッシュ（sources_snapshot ほか）
 6. 文字種を見る読み取りの単位（reading_units）
 7. v4 の W2〜W7 が共有する、落ちても壊れない書き込みと URL 4状態の定数・ID の検査
+8. v3.1.0 の学術 DB 検索・出典判定・資格情報マスクの補助（redact_secret_url・publisher_hint・is_pirate_host）
 
 他のスクリプトからは `sys.path` にフォルダを追加して `import _core` する。
 このモジュールは同じフォルダの他のスクリプトを import しない（循環を作らない）。
@@ -1459,3 +1460,346 @@ def normalize_url_key(url: str, *, strict: bool = False) -> str:
     if strict and not key.startswith(("https://", "doi:", "arxiv:")):
         raise ValueError("http(s) の URL・DOI・arXiv のどれでもない")
     return key
+
+
+# ---------------------------------------------------------------------------
+# 8. 学術 DB 検索・出典判定・資格情報マスクの補助（v3.1.0）
+# ---------------------------------------------------------------------------
+
+# ログ・台帳・エラー出力へ資格情報がそのまま残るのを防ぐため、
+# URL デコード・小文字化後のクエリキーとして秘密扱いする名前を定義する
+SECRET_QUERY_KEYS: frozenset[str] = frozenset({
+    "api_key",
+    "apikey",
+    "appid",
+    "token",
+    "insttoken",
+    "access_token",
+    "key",
+})
+
+# 礼儀パラメータに含まれる連絡先メールは公開ログやレポートに残さないため別に定義する
+PRIVACY_QUERY_KEYS: frozenset[str] = frozenset({
+    "mailto",
+    "email",
+})
+
+_USERINFO_RE = re.compile(r"(://)[^/?#\s]+@")
+_FALLBACK_QUERY_PARAM_RE = re.compile(r"(?:^|(?<=[?&\s]))([^=&#?\s/]+)=([^&#\s]*)")
+
+# 契約 API の振り分けに使う登録者プレフィックスと出版社識別子の対応表
+_DOI_PUBLISHER_PREFIXES: MappingProxyType[str, str] = MappingProxyType({
+    "10.1007/": "springer_nature",
+    "10.1038/": "springer_nature",
+    "10.1186/": "springer_nature",
+    "10.1057/": "springer_nature",
+    "10.1016/": "elsevier",
+    "10.1053/": "elsevier",
+    "10.1067/": "elsevier",
+    "10.1078/": "elsevier",
+    "10.1002/": "wiley",
+    "10.1111/": "wiley",
+    "10.1046/": "wiley",
+    "10.1093/": "oup",
+    "10.2307/": "jstor",
+    "10.1126/": "aaas",
+})
+
+# DOI が無い、または学協会プレフィックス等で決まらないときにホスト名から出版社を補う対応表
+_HOST_PUBLISHER_MAP: MappingProxyType[str, str] = MappingProxyType({
+    "link.springer.com": "springer_nature",
+    "www.nature.com": "springer_nature",
+    "nature.com": "springer_nature",
+    "api.springernature.com": "springer_nature",
+    "biomedcentral.com": "springer_nature",
+    "springeropen.com": "springer_nature",
+    "www.sciencedirect.com": "elsevier",
+    "sciencedirect.com": "elsevier",
+    "api.elsevier.com": "elsevier",
+    "www.cell.com": "elsevier",
+    "cell.com": "elsevier",
+    "www.thelancet.com": "elsevier",
+    "thelancet.com": "elsevier",
+    "onlinelibrary.wiley.com": "wiley",
+    "api.wiley.com": "wiley",
+    "academic.oup.com": "oup",
+    "www.jstor.org": "jstor",
+    "jstor.org": "jstor",
+    "www.science.org": "aaas",
+    "science.org": "aaas",
+    "www.jstage.jst.go.jp": "jstage",
+    "jstage.jst.go.jp": "jstage",
+    "api.jstage.jst.go.jp": "jstage",
+    "arxiv.org": "arxiv",
+    "export.arxiv.org": "arxiv",
+})
+
+# シャドウライブラリは TLD を頻繁に変えるため、ドメイン本体側のラベル集合で捉える
+PIRATE_HOST_LABELS: frozenset[str] = frozenset({
+    "sci-hub",
+    "scihub",
+    "libgen",
+    "annas-archive",
+    "z-library",
+    "z-lib",
+    "1lib",
+    "booksc",
+    "b-ok",
+    "zlibrary",
+    "singlelogin",
+})
+
+_PIRATE_NUMBERED_LABEL_RE = re.compile(
+    r"^(?:" + "|".join(re.escape(lbl) for lbl in sorted(PIRATE_HOST_LABELS, key=len, reverse=True)) + r")[0-9]+$"
+)
+
+PIRATE_DOMAIN_SUFFIXES: frozenset[str] = frozenset({
+    "sci-hub.se",
+    "sci-hub.st",
+    "sci-hub.ru",
+    "scihub.ru",
+    "libgen.rs",
+    "libgen.is",
+    "libgen.st",
+    "libgen.li",
+    "library.lol",
+    "annas-archive.org",
+    "annas-archive.se",
+    "annas-archive.li",
+    "z-lib.org",
+    "z-library.sk",
+    "z-library.se",
+    "1lib.sk",
+    "booksc.org",
+    "b-ok.cc",
+    "zlibrary.to",
+    "singlelogin.re",
+    "singlelogin.se",
+})
+
+_PROXY_ACADEMIC_LABELS: frozenset[str] = frozenset({
+    "lib",
+    "library",
+    "univ",
+    "university",
+    "college",
+    "campus",
+    "scholar",
+})
+_IDP_LABEL_RE = re.compile(r"^idp(?:-[a-z0-9-]+|[0-9]+)?$")
+_PROXY_PREFIX_LABEL_RE = re.compile(r"^(?:proxy[0-9]*|proxy-[a-z0-9-]+|[a-z0-9-]+-proxy)$")
+
+
+def _redact_query_string(query: str, *, redact_keys: frozenset[str] = SECRET_QUERY_KEYS) -> str:
+    """非秘密パラメータの順序とエンコード表記を保つため、parse_qsl/urlencode を使わず & 区切りで処理する。"""
+    if not query:
+        return query
+    redacted: list[str] = []
+    for item in query.split("&"):
+        raw_key, sep, _ = item.partition("=")
+        if sep and urllib.parse.unquote(raw_key).lower() in redact_keys:
+            redacted.append(f"{raw_key}=[REDACTED]")
+        else:
+            redacted.append(item)
+    return "&".join(redacted)
+
+
+def _redact_fallback_params(text: str, *, redact_keys: frozenset[str] = SECRET_QUERY_KEYS) -> str:
+    """urlsplit が失敗した文字列や裸のクエリ形式文字列から秘密情報だけを伏せる。"""
+    def replace(match: re.Match[str]) -> str:
+        raw_key = match.group(1)
+        if urllib.parse.unquote(raw_key).lower() in redact_keys:
+            return f"{raw_key}=[REDACTED]"
+        return match.group(0)
+
+    return _FALLBACK_QUERY_PARAM_RE.sub(replace, _USERINFO_RE.sub(r"\1", text))
+
+
+def redact_secret_url(url: str, *, include_privacy: bool = False) -> str:
+    """URL 内の秘密クエリパラメータ値を [REDACTED] に置換し、authority の userinfo を除去する。
+
+    API キー等を保持した URL をログ・台帳・エラーメッセージに安全に出力するために使う。
+    include_privacy=True の場合は mailto/email 等の連絡先クエリも伏せる。
+    空文字や不正な URL が渡されても例外で落とさず、可能な範囲でマスクした文字列を返す。
+    """
+    if not isinstance(url, str) or not url:
+        return ""
+    redact_keys = (SECRET_QUERY_KEYS | PRIVACY_QUERY_KEYS) if include_privacy else SECRET_QUERY_KEYS
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return _redact_fallback_params(url, redact_keys=redact_keys)
+
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = netloc.rpartition("@")[2]
+
+    if parts.query:
+        query = _redact_query_string(parts.query, redact_keys=redact_keys)
+        return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+    if "?" in url or parts.scheme or netloc:
+        if netloc != parts.netloc:
+            return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", parts.fragment))
+        return url
+
+    # スキーム・authority・? が無い裸のクエリ形式（例: "api_key=secret&q=1"）を補う
+    return _redact_fallback_params(url, redact_keys=redact_keys)
+
+
+def redact_logged_url(url: str) -> str:
+    """ログ・台帳・公開成果物へ残す URL から秘密鍵とプライバシーパラメータ（mailto/email）を伏せる。"""
+    return redact_secret_url(url, include_privacy=True)
+
+
+def _iter_domain_suffixes(host: str) -> Iterator[str]:
+    """evil-nature.com 等の部分一致誤認を避けるため、ラベル境界ごとの接尾辞を長い順に返す。"""
+    candidate = host
+    while candidate:
+        yield candidate
+        _, dot, candidate = candidate.partition(".")
+        if not dot:
+            break
+
+
+def publisher_hint(doi: str | None, url: str | None = None) -> str | None:
+    """正規化 DOI プレフィックスと URL ホスト名から出版社識別子を返す純関数。
+
+    DOI で一意に決まらない場合は URL のホスト名（小文字化・末尾ドット除去）で補う。
+    該当しない場合や不正入力は None を返す。
+    """
+    if isinstance(doi, str):
+        stripped_doi = doi.strip()
+        if stripped_doi:
+            if (
+                stripped_doi.lower().startswith("arxiv:")
+                and len(stripped_doi) > 6
+                and not _ORIGIN_UNSAFE.search(stripped_doi)
+                and not _URL_FORBIDDEN.search(stripped_doi)
+            ):
+                return "arxiv"
+            try:
+                key = doi_key(stripped_doi)
+            except ValueError:
+                key = ""
+            if key.startswith("arxiv:"):
+                return "arxiv"
+            if key.startswith("doi:"):
+                prefix = key[4:].partition("/")[0] + "/"
+                pub = _DOI_PUBLISHER_PREFIXES.get(prefix)
+                if pub is not None:
+                    return pub
+
+    if isinstance(url, str):
+        stripped_url = url.strip()
+        if stripped_url and not _ORIGIN_UNSAFE.search(stripped_url):
+            try:
+                parts = urllib.parse.urlsplit(stripped_url)
+                host = parts.hostname
+            except ValueError:
+                return None
+            if host and parts.scheme.lower() in {"http", "https", ""}:
+                normalized_host = host.lower().rstrip(".")
+                for suffix in _iter_domain_suffixes(normalized_host):
+                    pub = _HOST_PUBLISHER_MAP.get(suffix)
+                    if pub is not None:
+                        return pub
+    return None
+
+
+def _extract_candidate_host(url_or_host: str) -> str | None:
+    """URL またはホスト名単体から ASCII・小文字・末尾ドット除去済みのホスト名を抽出する。"""
+    if not isinstance(url_or_host, str):
+        return None
+    s = url_or_host.strip()
+    if not s or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        return None
+    if "://" not in s and not s.startswith("//"):
+        head = _SCHEME_HEAD.fullmatch(s)
+        if head is not None and head.group(1).lower() in _DANGEROUS_SCHEMES:
+            return None
+        candidate = f"//{s}"
+    else:
+        candidate = s
+    try:
+        parts = urllib.parse.urlsplit(candidate)
+        host = parts.hostname
+        if parts.port is not None and parts.port > 65535:
+            return None
+        if not _PORT_TEXT.fullmatch(parts.netloc.rpartition("@")[2]):
+            return None
+    except ValueError:
+        return None
+    if not host:
+        return None
+    try:
+        ascii_name = ascii_host(host)
+    except ValueError:
+        return None
+    return ascii_name.lower().rstrip(".")
+
+
+def is_pirate_host(url_or_host: str) -> bool:
+    """海賊版・シャドウライブラリ系ドメインかをラベル境界で判定する純関数。
+
+    URL とホスト名単体の双方を受け付け、空文字・不正文字列・IP リテラルは False を返す。
+    """
+    host = _extract_candidate_host(url_or_host)
+    if not host:
+        return False
+    # IP アドレス直接指定はシャドウライブラリのドメイン判定対象外とする
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if len(labels) < 2:
+        return False
+    if any(
+        label in PIRATE_HOST_LABELS or _PIRATE_NUMBERED_LABEL_RE.fullmatch(label) is not None
+        for label in labels[:-1]
+    ):
+        return True
+    return any(suffix in PIRATE_DOMAIN_SUFFIXES for suffix in _iter_domain_suffixes(host))
+
+
+def _is_academic_proxy_domain(labels: list[str]) -> bool:
+    if labels[-1] == "edu":
+        return True
+    if len(labels) >= 3 and labels[-2] in ("ac", "edu") and len(labels[-1]) == 2:
+        return True
+    return any(lbl in _PROXY_ACADEMIC_LABELS for lbl in labels[:-1])
+
+
+def is_proxy_host(url_or_host: str) -> bool:
+    """機関プロキシ・認証基盤（EZproxy・OpenAthens・Shibboleth/学認等）のホストかを判定する純関数。
+
+    公開成果物への所属機関ドメイン漏洩を防ぐために使う。正当な出版社ホストは False を返す。
+    """
+    host = _extract_candidate_host(url_or_host)
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if len(labels) < 2:
+        return False
+    if any(suffix in ("openathens.net", "idm.oclc.org") for suffix in _iter_domain_suffixes(host)):
+        return True
+    sub_labels = labels[:-1]
+    for label in sub_labels:
+        if (
+            label in ("ezproxy", "ezp", "openathens", "shibboleth", "gakunin", "libproxy")
+            or label.startswith(("ezproxy", "ezp-", "libproxy", "openathens-", "shibboleth-", "gakunin-"))
+            or label.endswith(("-ezproxy", "-ezp", "-libproxy", "-openathens", "-shibboleth", "-gakunin"))
+            or re.fullmatch(r"ezp[0-9]+(?:-[a-z0-9-]+)?|[a-z0-9-]+-ezp[0-9]+", label) is not None
+            or _IDP_LABEL_RE.fullmatch(label) is not None
+        ):
+            return True
+    if any(_PROXY_PREFIX_LABEL_RE.fullmatch(label) is not None for label in sub_labels):
+        return _is_academic_proxy_domain(labels)
+    return False

@@ -1,6 +1,6 @@
 {
   "name": "imozuru",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "知らない分野を原文にたどりつくまで芋づる式に掘るスキル imozuru と、集めた原文から検証済みの洞察と知識の地図を組む相棒スキル imogui",
   "skills": "./skills/",
   "author": {

@@ -21,6 +21,9 @@ AIの判断能力は形式知・ノウハウを収集することで強化され
 `imogui` は「芋を食う」に由来する名前で、掘った原文を食べて血肉にするスキルです（画面操作のGUIツールではありません）。
 単一トピックでは台帳・数値接地・対立説明・nonce監査・4問盲検を経て紙面風の `view.html` を生成し、複数トピックでは `shelf.json` による知識の地図と横断洞察を担います。
 
+3.1では、有料出版誌が主流のバイオ・神経科学・人文系を含む学術分野へ対応するため、標準ライブラリ完結の学術検索・書誌記録コア（`scholar.py`・`biblio.py`）と、本人契約に基づく独立オプトイン取得拡張（`access.py`）の2層を追加しました。
+7つのオープン学術DBの横断検索、BibTeX/RIS書き出し、PRISMA-S 16項目準拠の探索記録、未取得有料文献のキュー出力を標準機能として備え、利用規約を確認して明示的に有効化した場合のみ公式TDM APIと機関SSOログイン済みの専用ブラウザから契約範囲の論文を取得します。
+
 バージョンごとの変更は [CHANGELOG.md](CHANGELOG.md) に記載しています。
 
 ## 既存のAI調査手法との差別化点
@@ -108,6 +111,34 @@ Gear 2では、`corpus.py` が `fetch-log.jsonl` と `sources/` からURLを4状
 Gear 3（および相棒 `imogui` の単一トピック主力）では、`ledger.py` で事実・派生式・予測・前提・対立説明を台帳へ登録し、標準Markdownで執筆した原稿 `article.md` を `article.py check` で検査して、未照合の引用・根拠のない数値や単位のズレ・対立説明の欠落・内部語の漏れを機械で止めます。
 数値の検算や再現は独立出典に数えない実験ノード（`experiment.py` のT0式評価・T1承認付き別プロセス・T2隔離アダプタ）に分離し、`audit.py` が乱数nonceと1〜2件の植えた誤りを含む監査パック、答えを伏せた4問の選択式盲検、および高優先の反証課題を4状態（`open`・`resolved`・`externally_blocked`・`budget_exhausted`）で扱う最終判定を行います。
 検証を通った原稿と台帳は `view.py build` が大規模言語モデルを一切呼ばずに `view.html`（規模上限を超える監査証跡は `view-audit.html` へ分離）へ書き出し、既存の `report.html`・`digest.html`・`insight.html` は上書きせず、さらに `premises_watch.py` で結論の前提に関わる新着を承認制の規則で監視できます。
+
+## 3.1の学術DB横断と本人契約ベースの論文取得
+
+arXivなどの無料プレプリント中心の探索だけでは、有料出版誌が主流のバイオ・神経科学・人文系において主要な一次資料を取りこぼしやすくなります。
+そこで3.1ではPython標準ライブラリだけで動作するコア層（`scholar.py`・`biblio.py`）と、本人契約のあるユーザーだけが明示的に有効化する独立オプトイン層（`access.py`）の2層に分けて学術探索を拡張しました。
+
+コア層の `scholar.py` はOpenAlex・Crossref・PubMed・Semantic Scholar・arXiv・J-STAGE・CiNii Researchの7つのオープン学術DBを1コマンドで横断検索し、DOI・外部ID・タイトルと筆頭著者と年の3段階で重複を除いた統一書誌を `candidates.jsonl` に保存します。
+分野別のプリセット（`--preset bio|neuro|humanities|ja|all`）と `queries.jsonl` への検索記録（`--log`）に対応しており、単一DBの一時障害やCiNii ResearchのアプリケーションID未設定時でも、他のDBを止めずに縮退して検索を継続します。
+
+同じくコア層の `biblio.py` は外部通信を一切行わずに `candidates.jsonl` と保存原文からBibTeX（`bibliography.bib`）とRIS（`bibliography.ris`）を書き出し、PRISMA-S 16項目に準拠した探索記録（`prisma-s.md`・`prisma-s.json`）を機械集計します。
+無料オープンアクセスで取得できなかった有料文献は `biblio.py queue` で `paywall-queue.json` と `inbox/<stem>.meta.json` の雛形へ切り出し、ユーザーがPDFを保存したあとに `ingest.py --inbox` で既存の検証済み原文として合流させることができます。
+
+機関購読や個人契約があるユーザー向けの独立オプトイン層 `access.py` は既定で全経路を閉じており（fail-closed）、利用規約を確認したユーザーが `--i-accept-terms` と利用する経路の許可フラグ（`--allow-tdm-api`・`--allow-browser-session`）を指定して `init-config` を実行したトピックだけで、許可済みの公式TDM API（Elsevier・Springer Nature・Wiley）と機関SSOログイン済みの専用永続ブラウザ（Playwright）を順に試行します。
+専用ブラウザは普段使いのブラウザへ接続せず、所有者限定の専用永続プロファイル（`--profile`）をOSサンドボックス有効・Pipe通信・WebSocket遮断・リダイレクトごとの宛先検査つきで運用し、取得した本文と論文誌の書誌情報は既存の `fetch.py` と同じ検証と来歴記録を経て `sources/` へ合流します。
+海賊版サイトへの接続、ペイウォールの迂回、CAPTCHAの自動突破は一切行わず、CAPTCHAやログイン切れを検出した時点で実行ループを即時停止して手動取り込みへ戻します。
+
+```sh
+# コア層（標準ライブラリ完結）
+python3 skills/imozuru/scripts/scholar.py search "synaptic plasticity" --preset neuro --topic ~/research/neuro --log --round 1 --route R1
+python3 skills/imozuru/scripts/biblio.py queue ~/research/neuro
+python3 skills/imozuru/scripts/biblio.py export ~/research/neuro --format both --scope saved
+python3 skills/imozuru/scripts/biblio.py prisma ~/research/neuro
+
+# オプトイン層（利用規約確認後・ユーザー本人が手動で有効化した場合のみ）
+python3 skills/imozuru/scripts/access.py init-config ~/research/neuro --allow-tdm-api --allow-browser-session --i-accept-terms
+python3 skills/imozuru/scripts/access.py login --url https://link.springer.com/
+python3 skills/imozuru/scripts/access.py fetch ~/research/neuro --from-queue --max-items 10
+```
 
 ## 入れ方
 
@@ -197,8 +228,10 @@ imozuruの `SKILL.md` は、Claude Codeの `Agent`・Codex CLIの `spawn_agent`�
 | `tesseract` の言語データ `jpn` と `jpn_vert` | 日本語のスキャンPDFを、横書きも縦書きも読む（入っていれば自動で使う。環境変数 `IMOZURU_OCR_LANG` で `jpn+eng` のように指定もできる） | 英語だけで読む。日本語のPDFは読み取りの確信度が低いので `FAIL` になる |
 | `yt-dlp` | YouTubeの字幕を取得する | 動画は `FAIL` になる |
 | [ax](https://github.com/yusukebe/ax) | HTMLをmarkdownにする | 標準ライブラリで文字だけを取り出す（見出しや表の形はaxのほうがよく残る） |
+| `playwright`（PythonパッケージとChromium） | `access.py` の機関ログイン済み専用ブラウザを使う（任意オプトイン） | 専用ブラウザ経路は使わず、無料OA・公式TDM API・`biblio.py queue`＋`inbox/`手動取り込みで動作する |
 
 引用をたどる `chain.py` は [OpenAlex](https://openalex.org/) のAPIを使いますが、APIキーは必要ありません。
+学術DB検索の `scholar.py` と引用追跡の `chain.py` は標準ライブラリだけで動作し、連絡先やレート緩和・CiNii Research対応のための環境変数（`IMOZURU_MAILTO`・`IMOZURU_OPENALEX_API_KEY`・`IMOZURU_NCBI_API_KEY`・`IMOZURU_S2_API_KEY`・`IMOZURU_CINII_APPID`）はすべて任意であり、`access.py` の機関ログイン済み専用ブラウザを使う場合のみPlaywrightとChromiumが別途必要です。
 
 ## 使い方
 
@@ -231,6 +264,12 @@ article.md           標準Markdownの洞察原稿（Gear 3）
 extracts.json        抜き書き
 report.html          抜き書きのページ
 queries.jsonl        検索語ごとのヒットの全件
+candidates.jsonl     7学術DB横断検索の重複除去済み統一書誌（scholar.py）
+bibliography.bib     BibTeX書誌ファイル（biblio.py export）
+bibliography.ris     RIS書誌ファイル（biblio.py export）
+prisma-s.md          PRISMA-S 16項目準拠の探索記録（biblio.py prisma、prisma-s.jsonも生成）
+paywall-queue.json   未取得有料文献のキュー（biblio.py queue、inbox/*.meta.json雛形も生成）
+access-config.json   トピック単位のオプトイン取得設定（access.py init-config、既定は全閉鎖）
 digest.json          詳細レポートの解説
 digest.html          詳細レポート（Lv1〜Lv3 の解説と、検索の全記録）
 view.html            単一トピックの洞察レポート（上限超過の監査証跡は view-audit.html へ分離）
@@ -287,6 +326,7 @@ python3 skills/imozuru/scripts/dashboard.py ~/research
 サイドバー上部の円形切替ボタンから、imozuruの調査一覧・集計ホームと、imoguiの洞察一覧・知識の地図を切り替えられます。
 知識の地図では `shelf.json`（後述）で整理した親子の棚と、棚に未分類のトピックをズームできる入れ子の円図（Circle Packing）で俯瞰し、横断洞察や各トピックへ直接移動できます。
 洞察の生成後に元の原文が更新された場合は、更新バッジ（`原文 +N` など）で再点検の目安を表示します。
+3.1ではダッシュボード（`dashboard.py`）において、`biblio.py prisma` が生成したPRISMA-S探索記録（`prisma-s.md`）もトピック詳細の文書欄および束書き出し（`--bundle`）・配信（`--serve`）の対象に加わり、一方で `candidates.jsonl`・`paywall-queue.json`・`access-config.json` などの内部の記録・設定ファイルは束へ含めません。
 
 ### スマホで見る
 
@@ -455,6 +495,7 @@ Claudeが切り出すときに言い換えが紛れ込まないよう、`report.
 - 有料の論文を回避して入手する手段は使わず、取得できなかったものは「届かなかった」と報告します。
 - 保存した原文は手元で読むための写しであるため、再配布しないでください。
 - 原文を取得するスクリプトは http(s) 以外のURLと、手元や内側の宛先（127.0.0.1、192.168.x.xなど）にはアクセスしません。検索結果に細工したURLを置かれて、手元で動いているサービスの中身を読まれないようにするためです。VPNやプロキシのツールによっては、外部サイトのホスト名が内側のIPアドレスに解決されることがあり、そのときは何も取得できなくなります。その場合だけ、環境変数 `IMOZURU_ALLOW_PRIVATE=1` を設定すると、この宛先の検査を外せます。DNSが `198.18.0.0/15`（ベンチマーク用アドレス帯）を返す特殊なプロキシ環境では `IMOZURU_ALLOW_FAKE_IP=1` を設定できますが、IPリテラル指定は許可せず、`IMOZURU_ALLOW_PRIVATE=1` とあわせてユーザー自身が設定しエージェントからは設定しない決まりです。プロキシ経由ではプロキシ側が名前解決を行うため、検査したIPアドレスへ接続する方式ではDNS rebindingを防げません。
+- `access.py init-config --i-accept-terms` と `access.py login` は所属機関および出版社の利用規約を確認したユーザー自身が手動で実行し、エージェントからは実行しない決まりであり、取得した論文は契約範囲内の個人研究利用にとどめてください。
 
 ## ライセンス
 

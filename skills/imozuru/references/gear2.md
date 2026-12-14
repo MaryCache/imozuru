@@ -149,6 +149,16 @@ PDF は `fetch-log.jsonl` の `pdf_state` が `binary_saved`（本体を保存�
 Xpdf の `pdftotext` は日本語の PDF を文字化けさせるため、`pdfminer.six` があればそれを先に使い、Xpdf しか無く文字化けを検出した本文は保存せず `FAIL` にする。
 HTML の本文が短く、本文に使う画像があるページは `image_locked` として `FAIL` にし、`handoff` に `vision_required` と `image_urls` を記録して、`record --outcome image_locked` で引き継ぎへ送る。
 `chain.py` は `--log <topic_dir> --round <周>` を付けると、論文の代替リンクを `fetch.py` と同じ正規化に通して `queries.jsonl` に記録する。
+学術分野の網羅調査では、`scholar.py search` に `--topic <topic_dir> --log --round <周> --route <経路>` を付けて複数オープン学術DBの重複除去済み候補を `candidates.jsonl` と `queries.jsonl` に記録し、無料 OA を保存したあとの有料壁候補を `biblio.py queue` で `paywall-queue.json` と `inbox/*.meta.json` に出す。
+`access.py init-config --i-accept-terms` と `access.py login` はユーザー自身が利用規約を確認して手動実行し、エージェントは実行しない（`IMOZURU_ALLOW_PRIVATE` と同じくユーザー専用操作）。ユーザーが事前にオプトインしている場合のみ `access.py fetch <topic_dir> --from-queue` で公式 TDM API・機関ログイン済み専用ブラウザから取得し、契約外で残った文献は `inbox/` への手動保存後に `ingest.py`（`--inbox`・`--move-processed`）で合流させ、最後に `biblio.py export` と `biblio.py prisma` で書誌（`.bib`/`.ris`）と PRISMA-S 探索記録（`prisma-s.md`）を書き出す（詳細と環境変数は `references/tools.md`）。
+
+```bash
+python3 "<このスキルのフォルダ>/scripts/scholar.py" search "<検索式>" --preset all --topic <topic_dir> --log --round 1 --route R1
+python3 "<このスキルのフォルダ>/scripts/biblio.py" queue <topic_dir>
+python3 "<このスキルのフォルダ>/scripts/access.py" fetch <topic_dir> --from-queue --max-items 10
+python3 "<このスキルのフォルダ>/scripts/biblio.py" export <topic_dir> --format both --scope saved
+python3 "<このスキルのフォルダ>/scripts/biblio.py" prisma <topic_dir>
+```
 
 ## 並列の貸出と回収（任意）
 

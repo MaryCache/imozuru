@@ -18,6 +18,7 @@ OpenAlex は1日 1,000 回まで無料の枠（x-ratelimit-limit-usd 0.1）。�
 """
 
 import json
+import os
 import re
 import sys
 import urllib.parse
@@ -55,11 +56,20 @@ class _SameOrigin(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_SameOrigin)
 
 
+def _user_agent() -> str:
+    """IMOZURU_MAILTO が妥当な連絡先なら添えて OpenAlex の Polite Pool に入り、未設定時は既定値を維持する。"""
+    mailto = os.environ.get("IMOZURU_MAILTO", "").strip()
+    if (mailto and len(mailto.encode("utf-8")) <= 254 and mailto.count("@") == 1
+            and not any(ord(c) < 0x20 or ord(c) == 0x7F or c.isspace() for c in mailto)):
+        return f"imozuru (mailto:{mailto})"
+    return "imozuru (mailto omitted)"
+
+
 def get(path: str, **params) -> dict:
     url = f"{API}{path}"
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": "imozuru (mailto omitted)"})
+    req = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
     with _OPENER.open(req, timeout=60) as res:
         body = res.read(MAX_BYTES + 1)
     if len(body) > MAX_BYTES:

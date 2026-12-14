@@ -8,6 +8,9 @@
 - [ingest.py（ローカル保存資料の取り込み）](#ingestpyローカル保存資料の取り込み)
 - [fetch.py で取れないときのブラウザ取得手順](#fetchpy-で取れないときのブラウザ取得手順)
 - [chain.py（OpenAlex）の詳細と注意点](#chainpyopenalexの詳細と注意点)
+- [scholar.py（複数オープン学術DB横断検索）と chain.py との使い分け](#scholarpy複数オープン学術db横断検索と-chainpy-との使い分け)
+- [biblio.py（BibTeX / RIS・PRISMA-S 探索記録・ペイウォールキュー）](#bibliopybibtex--risprisma-s-探索記録ペイウォールキュー)
+- [access.py（オプトイン: 公式 TDM API・機関ログイン済み専用ブラウザ取得）](#accesspyオプトイン-公式-tdm-api機関ログイン済み専用ブラウザ取得)
 - [report.py / digest.py / dashboard.py / watch.py](#reportpy--digestpy--dashboardpy--watchpy)
 - [Gear 2・3 のスクリプトの一覧](#gear-23-のスクリプトの一覧)
 
@@ -74,6 +77,48 @@
 
 ---
 
+## scholar.py（複数オープン学術DB横断検索）と chain.py との使い分け
+
+`scripts/scholar.py search <query> [--db openalex,crossref,pubmed,s2,arxiv,jstage,cinii | --preset bio|neuro|humanities|ja|all] [--year-from YYYY] [--year-to YYYY] [--limit N] [--oa-only] [--topic <topic_dir>] [--log --round N [--route R1]] [--timeout SEC] [--now ISO] [--json]`
+
+- 役割分担: 1本の起点論文から前後の引用・著者をたどる操作は `chain.py`、キーワードで複数学術DBを一括検索して決定論的3段階重複除去（正規化 DOI / arXiv ID → PMID・PMCID・CRID → 12文字以上の正規化題名＋筆頭著者姓＋年）を行い `<topic_dir>/candidates.jsonl` に統一書誌を蓄える操作は `scholar.py` が受け持つ。`--log --topic <topic_dir> --round N` を付けると DB ごとの検索記録を `queries.jsonl` へ追記する。
+- 環境変数（すべて任意・`os.environ` のみ参照）:
+  - `IMOZURU_MAILTO`: Crossref・OpenAlex・PubMed の Polite Pool 連絡先メールアドレス。
+  - `IMOZURU_OPENALEX_API_KEY`: OpenAlex の無料 API キー（無認証で HTTP 429 が出るときの安定化用）。
+  - `IMOZURU_NCBI_API_KEY`: PubMed E-utilities のレート緩和用キー。
+  - `IMOZURU_S2_API_KEY`: Semantic Scholar の `x-api-key` ヘッダ用キー。
+  - `IMOZURU_CINII_APPID`: CiNii Research OpenSearch v2 の無料アプリケーション ID。未設定時は通信前に `skipped_no_appid` としてスキップし、申請不要の J-STAGE・Crossref・OpenAlex 等で検索を継続する。
+- J-STAGE WebAPI 規約遵守: JST の規約（取得生データの24時間超保存禁止・商業利用時の事前申請）に従い、API の生応答 XML キャッシュは一切ディスクへ保存しない。商業目的で利用する場合はユーザー自身が JST へ事前申請を行う。
+- 秘密マスク: URL クエリ内の `api_key`・`appid` 等は記録・エラー出力前に `_core.redact_secret_url()` で `[REDACTED]` に置換される。
+
+---
+
+## biblio.py（BibTeX / RIS・PRISMA-S 探索記録・ペイウォールキュー）
+
+- `scripts/biblio.py export <topic_dir> [--format bib|ris|both] [--scope saved|candidates] [--out-dir <dir>] [--json]`: 外部通信を一切行わず、`bibliography.bib` と `bibliography.ris` を TeX コマンド注入・RIS 改行タグ注入を無害化した UTF-8 で出力する。
+- `scripts/biblio.py prisma <topic_dir> [--now ISO] [--json]`: 正本ログ（`queries.jsonl`・`candidates.jsonl`・`fetch-log.jsonl`・`sources/`）から PRISMA-S 16項目準拠の `prisma-s.json` と `prisma-s.md` を機械集計し、件数恒等式（DB生ヒット合計 − 重複除去数 ＝ DBユニーク候補数）を自己検査する。
+- `scripts/biblio.py queue <topic_dir> [--proxy-template URL_TPL] [--now ISO] [--json]`: 未取得の有料壁・失敗文献を `paywall-queue.json` にまとめ、`<topic_dir>/inbox/<stem>.meta.json` 雛形を出力する。機関プロキシ（`IMOZURU_PROXY_TEMPLATE` または `--proxy-template`、例 `https://ezproxy.example.ac.jp/login?url={url_encoded}`）の URL はローカル閲覧用の `paywall-queue.json` にのみ記録し、`.meta.json`・`fetch-log.jsonl`・`.bib`/`.ris`・`prisma-s.md` には正規 DOI URL のみを残すため所属機関ドメインが公開成果物へ漏れない。
+
+---
+
+## access.py（オプトイン: 公式 TDM API・機関ログイン済み専用ブラウザ取得）
+
+パスワード・MFA コード・日常ブラウザの Cookie 復号に一切触れず、ユーザー本人の正規契約範囲だけで全文と論文誌書誌を取得する任意層である。`access-config.json` が無い、または未承認のトピックでは1バイトも通信せず終了コード 3 で停止する（fail-closed）。
+
+1. トピック単位の明示オプトイン（ユーザー専用操作・初回のみ）:
+   - `scripts/access.py init-config <topic_dir> [--allow-tdm-api --i-accept-terms] [--allow-browser-session --i-accept-terms] [--max-browser-fetches N] [--overwrite]`（`--allow-tdm-api` または `--allow-browser-session` を有効にする場合は `--i-accept-terms` の明示指定が必須。未指定時は設定を書かず終了コード 2 で拒否する）。
+   - `access.py init-config --i-accept-terms` と `access.py login` はユーザー自身が利用規約を確認した上で手動実行するユーザー専用操作であり、エージェントは自動実行しない（`IMOZURU_ALLOW_PRIVATE` と同じ境界）。
+   - `scripts/access.py status <topic_dir> [--profile NAME] [--profile-dir DIR] [--json]`（環境変数の生値は出さず設定有無の真偽値のみ表示）。
+2. 層2B 出版社公式 TDM API（`--allow-tdm-api`）:
+   - 対応環境変数: Elsevier は `IMOZURU_ELSEVIER_API_KEY`（任意で `IMOZURU_ELSEVIER_INSTTOKEN`。PDF 取得時は `X-ELS-Status`・プレビュー文言・ページ数を検証し、未契約1ページ目プレビューを全文として保存せず次経路へ降格する）、Springer Nature は `IMOZURU_SPRINGER_OA_API_KEY` / `IMOZURU_SPRINGER_TDM_API_KEY`（返却 JATS XML 内の `<body>` 実在を検査し、空殻応答は拒否）、Wiley は `IMOZURU_WILEY_TDM_TOKEN`（`onlinelibrary.wiley.com` への 302 転送時にトークンヘッダを自動剥離し、10秒間隔レートを厳守）。
+3. 層2A 機関ログイン済み専用永続ブラウザ（`--allow-browser-session`）:
+   - `scripts/access.py login [--url URL] [--profile NAME] [--profile-dir DIR]`: OS のユーザー専用状態領域（`<state_root>/imozuru/browser-profiles/<name>`、環境変数 `IMOZURU_BROWSER_PROFILE_DIR` 指定時も `default` を含め `<base>/<name>` に統一。POSIX は `0700` と所有者一致を検証、Windows は `icacls` 本人限定 ACL、`<research_dir>`・トピック・リポジトリ内パスは拒否）で可視ブラウザを起動し、作成時に識別印 `.imozuru-browser-profile` を配置する。既定の `--profile default` で学認（GakuNin）・Shibboleth・OpenAthens 等の SSO セッションを出版社横断で共有でき、複数所属を使い分ける場合のみ `--profile <name>`（`[A-Za-z0-9_-]{1,32}`）で切り替える。セッション破棄は `scripts/access.py logout [--profile NAME]` で権限・所有者・識別印を全検証した上で物理削除できる（同一 OS ユーザー権限で動くマルウェアからは OS 境界上防御できない点に留意する）。
+   - `scripts/access.py fetch <topic_dir> (--doi DOI [--name NAME] | --url URL [--name NAME] | --from-queue) [--no-browser] [--max-items N] [--profile NAME] [--profile-dir DIR] [--json]`
+   - 安全境界とリダイレクト・記録防御: Playwright は Pipe 接続＋`chromium_sandbox=True`＋`service_workers="block"` を強制し、`--remote-debugging-port` と `--no-sandbox` フォールバックは絶対に行わない。コンテキスト生成時に WebSocket 遮断（`route_web_socket`）を張り、ページ遷移・通信は `_route_interceptor` が永続許可キャッシュを使わず毎回 DNS 解決を検査した上で `route.fetch(max_redirects=0)` により `3xx` の `Location` を解決・検証し、安全な場合のみ `route.fulfill(response=resp)` で返して全 hop を検査する（`route.fetch` 例外時や不正宛先は即 `route.abort()`）。`fetch_pdf` も `max_redirects=0` で最大8 hop を自前追跡し、オリジン変化時に `Referer` と認証系ヘッダを剥離し、着地後・保存前に `final_url` を再検査する。なお、ブラウザ側の実際の通信先解決（Chromium 自身の DNS 解決）と Python 側の事前 DNS 解決検査の間には原理上の TOCTOU 差が残り得るため、OS サンドボックス・プロファイル隔離・全 hop 検査を併用する。
+   - メタデータ回収・停止制御・非漏洩: 着地ページの `citation_*`・Dublin Core・JSON-LD から DOI 完全一致を検証して論文誌情報を `candidates.jsonl` へ回収し（汎用 `pdf_links` フォールバック時は抽出本文中の要求 DOI 一致も検査）、1実行上限（既定10・最大25）と同一ドメイン・DOI プレフィックス単位学習ホストの 8〜15 秒待機を守る。CAPTCHA・SSO ログイン切れ検知時は出版社対応表の有無に関わらず同一実行ループを即停止（`break`・終了コード 3）する。また、DOI 非含有のプロキシ URL は `fetch-log.jsonl` / `candidates.jsonl` で「不明」扱い（着地 DOI 取得時のみ昇格）とし、`resolved_url` からはクエリ・フラグメントおよびプロキシ・IdP・一時 CDN ホストを除去する。Playwright 未導入・GUI 不在・サンドボックス起動不可・契約外（`not_entitled`）時は `biblio.py queue` → `<topic_dir>/inbox/` 手動保存 → `scripts/ingest.py <sources_dir> --inbox <inbox_dir> --move-processed` へ縮退する。
+
+---
+
 ## report.py / digest.py / dashboard.py / watch.py
 
 - `scripts/report.py <topic_dir> [--check]`: `extracts.json` の抜き書きを原文と照合し、合えば `report.html` にする。`--check` は照合だけ。
@@ -84,7 +129,7 @@
   - `digest.html` には、検索語の横にルートが、調査記録の末尾に「見つからなかった場所（行き止まり）」の一覧が出る。どちらも無い記録では、従来と同じページになる。
 - `scripts/digest.py <topic_dir> [--check]`: `digest.json` の解説の引用を原文と照合し、合えば検索の記録と合わせて `digest.html` にする。
 - `scripts/dashboard.py [research_dir] [--runs runs.md]`: 調査の保存先（既定 `~/research`）を走査して、調べものの履歴のページ `index.html` を作る。ホームには区切った理由・原文を取得した媒体・たどった周の数の集計を表示し、左の一覧から各調査の詳細（論点・周・原文・文書へのリンク）を開ける。数字はフォルダの記録から数え、記録の無い所は「記録なし」と出す。文書の欄には、各調査に `insight.html`（洞察レポート。先頭に並ぶ）と `insight.md` があればそれも出し、束（`--bundle`）と配信（`--serve`）の対象にも入る。
-- `scripts/dashboard.py [research_dir] --bundle <dir>`: 履歴のページと各調査の文書（洞察レポート `insight.html`・`insight.md`、詳細レポート、抜き書き、`map.md`、`log.md`）だけを `<dir>` に写す。原文（`sources/`）は写さない。入れたファイルの一覧を出す。出力した束（バンドル）には原文からの引用が入るため、公開の場所へは置かない。スマホで見る載せ方は検討中（下書き）。
+- `scripts/dashboard.py [research_dir] --bundle <dir>`: 履歴のページと各調査の文書（洞察レポート `insight.html`・`insight.md`、詳細レポート、抜き書き、`prisma-s.md`、`map.md`、`log.md`）だけを `<dir>` に写す。原文（`sources/`）や内部台帳（`candidates.jsonl`・`paywall-queue.json`・`access-config.json`）は写さない。入れたファイルの一覧を出す。出力した束（バンドル）には原文からの引用が入るため、公開の場所へは置かない。スマホで見る載せ方は検討中（下書き）。
 - `scripts/watch.py add|list|check`: RSS / Atom フィードを監視し、前回からの新着を出す。検索を使わないため費用はかからず結果も揺れない。`DOCTYPE`・`ENTITY` を含むフィードは安全のため読まない。フィードの指定先（URL 等）にタブや改行が含まれる場合は追加しない。
 
 ---

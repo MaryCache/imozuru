@@ -10,6 +10,31 @@ imozuruのバージョンごとの変更を記録します。
 
 ## [未公開]
 
+## [3.1.0] - 2026-12-15
+
+### 追加
+
+- 7つのオープン学術DB（OpenAlex・Crossref・PubMed・Semantic Scholar・arXiv・J-STAGE・CiNii Research）を1コマンドで横断検索する `skills/imozuru/scripts/scholar.py` を追加しました。
+  - 分野別プリセット（`--preset bio|neuro|humanities|ja|all`）・年代フィルタ・OA限定フィルタ・決定論的3段階重複除去（正規化DOI/arXiv ID → PMID・PMCID・CRID → 正規化タイトル＋筆頭著者姓＋年）を備え、`candidates.jsonl` と `queries.jsonl`（`--log`）へ記録します。
+  - 単一DBの一時エラーやレート制限、`IMOZURU_CINII_APPID` 未設定時でも他DBを止めずに縮退継続し、URLクエリ内の秘密パラメータおよび連絡先メールアドレス（`mailto=`・`email=`）をログ記録前にマスクします。
+- 外部通信なしで書誌・探索記録・未取得キューを機械生成する `skills/imozuru/scripts/biblio.py` を追加しました。
+  - `export`: `candidates.jsonl` または検証済み保存原文からBibTeX（`bibliography.bib`）とRIS（`bibliography.ris`）をインジェクション無害化済みUTF-8で書き出します（DOI・URLはそのまま保持）。
+  - `prisma`: `queries.jsonl`・`candidates.jsonl`・`fetch-log.jsonl`・`sources/` からPRISMA-S 16項目準拠の `prisma-s.md` と `prisma-s.json` を生成し、件数恒等式を自己検査します。
+  - `queue`: 無料OAで未取得の有料文献を `paywall-queue.json` と `inbox/<stem>.meta.json` 雛形へ出力します（既存の `.meta.json` は既定で保護し、`--overwrite-meta` で上書き可能）。機関プロキシURLテンプレートはローカル閲覧用の `paywall-queue.json` にのみ記録し、公開成果物へは正規DOI URLのみを残します。
+- 本人契約の範囲で論文全文と論文誌の書誌情報を取得する独立オプトイン拡張 `skills/imozuru/scripts/access.py` を追加しました（コア層からの逆依存なし）。
+  - 既定は全経路閉鎖（fail-closed）であり、利用規約を確認したユーザーが手動で `init-config --i-accept-terms` を実行したトピックだけで動作します（`init-config --i-accept-terms` と `login` はエージェントからは実行しないユーザー専用操作）。
+  - 公式TDM API（Elsevier・Springer Nature・Wiley）に対応し、未契約1ページ目プレビューや空殻XMLを全文として保存せず次経路へ降格します。
+  - 機関SSOログイン済みの専用永続ブラウザ（Playwright、`--profile`・OSユーザー限定権限と所有者検証・識別印 `.imozuru-browser-profile` 検証つき `logout`）に対応し、OSサンドボックス有効・Pipe通信・Service Worker無効化・WebSocket遮断・リダイレクト全hopの宛先再検査・オリジン変化時の認証ヘッダ剥離を強制します。海賊版サイト接続・ペイウォール迂回・CAPTCHA自動突破・日常ブラウザへのデバッグポート接続は行わず、CAPTCHAやログイン切れを検出した時点で即停止します。
+  - 取得したPDFと本文は既存の `fetch.py` の検証と来歴記録を経て `sources/` へ合流します。
+- `_core.py` に秘密・プライバシーURLマスク（`redact_secret_url`・`redact_logged_url`）、出版社判定（`publisher_hint`）、海賊版ホスト判定（`is_pirate_host`）、機関プロキシホスト判定（`is_proxy_host`）の共通純関数を追加しました。
+- `tests/test_v31_core_w1.py`・`test_v31_scholar_w2.py`・`test_v31_biblio_w3.py`・`test_v31_access_tdm_w4.py`・`test_v31_access_browser_w5.py`・`test_v31_e2e_w6.py` を追加しました（新規76テスト、実Playwright統合テストを含む）。
+
+### 変更
+
+- `skills/imozuru/scripts/chain.py` で、環境変数 `IMOZURU_MAILTO` が設定されている場合に検証済みメールアドレスを `User-Agent` へ任意反映するようにしました。
+- `skills/imozuru/scripts/dashboard.py` の文書一覧（`DOC_FILES`）に `prisma-s.md`（PRISMA-S探索記録）を追加し、トピック詳細・束書き出し（`--bundle`）・配信対象へ含めました（内部の記録・設定ファイルは束から除外）。
+- `skills/imozuru/SKILL.md`（8,000バイト未満を維持）・`skills/imozuru/references/gear2.md`・`skills/imozuru/references/tools.md`・`README.md`・`README.en.md` を 3.1.0 の学術DB横断および本人契約ベース取得へ同期しました。
+
 ## [3.0.0] - 2026-12-11
 
 ### 追加
@@ -231,7 +256,8 @@ AIの判断能力は形式知・ノウハウを収集することで強化され
 - 検索結果から来るURL・本文・フィードを、他人が細工したものとして扱う。
 - 文字の層が無いPDFのOCRで、言語データから言語を選び、意味をなさない読み取りを失敗として扱う（#11）。
 
-[未公開]: https://github.com/MaryCache/imozuru/compare/v3.0.0...dev
+[未公開]: https://github.com/MaryCache/imozuru/compare/v3.1.0...dev
+[3.1.0]: https://github.com/MaryCache/imozuru/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/MaryCache/imozuru/compare/v2.3.3...v3.0.0
 [2.3.3]: https://github.com/MaryCache/imozuru/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/MaryCache/imozuru/compare/v2.3.1...v2.3.2
