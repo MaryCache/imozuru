@@ -10,6 +10,10 @@ imozuruのバージョンごとの変更を記録します。
 
 ## [未公開]
 
+### 修正
+
+- `references/output-formats.md` の extracts.json の形に、`scripts/report.py` が受け付けてページに表示する `context_note` を書き足しました。これまでは形の説明に無く、使われないままになっていました（#32）。
+
 ## [3.1.0] - 2026-12-15
 
 ### 追加
@@ -46,7 +50,7 @@ imozuruのバージョンごとの変更を記録します。
 - 探索ルートと検索役の掘り方をまとめた `skills/imozuru/references/search-routes.md` を追加しました。
   - 検索語より先に答えが載っている場所を6つの問い（R1〜R6）で決め、本文を開いて2階層まで掘り、二次資料は一次資料の URL（`origin`）まで遡ります。行き止まり（`deadends`）の引き継ぎ・鮮度確認・反証探索も組み込みました。
 - `fetch.py`・`ingest.py`・`digest.py`・`report.py`・`chain.py` を強化しました。
-  - `fetch.py`・`ingest.py`: `--origin` と `--published` を追加し、`fetch.py` に HTTP 404・410 時の Internet Archive 保存コピー取得（`--wayback`）、Xpdf `pdftotext` の日本語 PDF 文字化け検出と `pdfminer.six` 優先切替およびページ索引（`.pages.json`・`pdf_state` 記録、#28）、本文が画像中心のページの `image_locked` 判定と `handoff` 出力（#29）、および `IMOZURU_ALLOW_FAKE_IP=1`（`198.18.0.0/15` に解決されるドメイン名のみ許可・IP リテラル不可）を追加しました。
+  - `fetch.py`・`ingest.py`: `--origin` と `--published` を追加し、`fetch.py` に HTTP 404・410 時の Internet Archive 保存コピー取得（`--wayback`）、Xpdf `pdftotext` の日本語 PDF 文字化け検出と `pdfminer.six` 優先切替およびページ索引（`.pages.json`・`pdf_state` 記録、#28）、本文が画像中心のページの `image_locked` 判定と `handoff` 出力（#29）、および `IMOZURU_ALLOW_FAKE_IP=1`（`198.18.0.0/15` に解決されるドメイン名のみ許可・IP リテラル不可、#26・eightman999 さんの提案）を追加しました。
   - `digest.py add` に `route` と `deadends`、`report.py` に引用下の一次出典表示、`chain.py` に `--log <topic_dir> --round <周>` を追加しました。
 - Gear 2（深い探索）向けスクリプト群を追加しました。
   - `scripts/corpus.py`: `fetch-log.jsonl` と `sources/` の実ファイルから URL を4状態（`candidate`・`opened_unverified`・`fetch_attempted`・`saved_verified`）で索引化し、内容ハッシュと来歴を照合します。
