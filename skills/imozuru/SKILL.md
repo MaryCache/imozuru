@@ -32,16 +32,12 @@ imozuru は知らない分野を言葉を知らないところから原文まで
 - Gear 2→3: 飽和プローブが停止候補で収束し独立一次根拠が2系統以上ある状態で、統合依頼（`--insight-requested`）・照合済み反証・2系列以上の測定のいずれかがあれば確認待ちせず自動昇格する（収集だけで止めたいときは `init --no-auto-gear3`）。明示依頼・承認でも昇格可。
 - 自動昇格は1回1段までで、未収束のまま予算天井に着いたときは昇格せず未解決論点を記して止める。
 
-Gear 1 の間は `frontier.json` を作らず、昇格を判定する時点で `scripts/frontier.py` を呼ぶ。
-
-Windowsでは `python3`→`python` と読み替える。出力はUTF-8固定。
+Gear 1 の間は `frontier.json` を作らず、昇格判定時に `scripts/frontier.py` を呼ぶ。
 
 ```bash
 python3 "<このスキルのフォルダ>/scripts/frontier.py" init <topic_dir> --question "<問い>" --gear 1 --issues-json '[{"id":"I1","question":"<論点>"}]'
 python3 "<このスキルのフォルダ>/scripts/frontier.py" issue <topic_dir> --id I1 --needs-freshness
-python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_dir>
-python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_dir> --insight-requested
-python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_dir> --user-approved
+python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_dir> [--insight-requested | --user-approved]
 ```
 
 ## 保存先（4層）
@@ -66,7 +62,7 @@ python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_d
 
 ## ツール
 
-スクリプトは Python 3.10 以上の標準ライブラリだけで動き、詳細な仕様とフォールバック手順は `references/tools.md` にある。
+スクリプトは Python 3.10 以上の標準ライブラリだけで動き、Windows では例の `python3` を `python` と読み替える（標準出力・標準エラーは UTF-8 固定）。詳細仕様は `references/tools.md` にある。
 
 - `scripts/fetch.py <sources_dir> <name> <url> [--no-fallback] [--wayback] [--origin <URL|不明>] [--published <YYYY[-MM[-DD]]|不明>]`: 取得と本物検査（`--wayback` は 404・410 時の保存コピー取得）。
 - `scripts/ingest.py <sources_dir> (--file <path> [--name <名>] [--url <URL>] [--origin <URL|不明>] [--published <日付|不明>] | --inbox <dir>) [--short-ok]`: 保存資料の検証付き取り込み。

@@ -371,6 +371,28 @@ class FailClosedConfigW4Tests(unittest.TestCase):
         self.assertIs(parsed["tdm_keys_configured"]["springer_tdm_api_key"], False)
 
 
+def _extract_test_pdf_fallback(pdf_path: Path) -> str:
+    """外部 PDF 抽出器が無い環境向けに、BT ... ET ページ単位を \\f 連結で抽出する。"""
+    raw = pdf_path.read_bytes().decode("latin-1", errors="ignore")
+    pages: list[str] = []
+    cur_lines: list[str] | None = None
+    suffix = ") Tj T*"
+    for line in raw.splitlines():
+        if line == "BT":
+            cur_lines = []
+        elif line == "ET":
+            if cur_lines is not None:
+                pages.append("\n".join(cur_lines))
+                cur_lines = None
+        elif cur_lines is not None and line.startswith("(") and line.endswith(suffix):
+            body = line[1:-len(suffix)]
+            body = body.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            cur_lines.append(body)
+    text = "\f".join(pages) + ("\f" if pages else "")
+    pdf_path.with_suffix(".txt").write_text(text, encoding="utf-8")
+    return text
+
+
 class OfficialTdmPublishersW4Tests(unittest.TestCase):
     """Elsevier・Springer Nature・Wiley の3公式 TDM ドライバをローカルモックサーバーで検査する。"""
 
@@ -381,6 +403,12 @@ class OfficialTdmPublishersW4Tests(unittest.TestCase):
         self.topic = self.root / "neuro-topic"
         (self.topic / "sources").mkdir(parents=True)
         access.init_access_config(self.topic, allow_tdm_api=True, now=FIXED_NOW)
+        if access.fetch.pdf_text_command(Path("dummy.pdf"), Path("dummy.txt")) is None:
+            patcher = mock.patch.object(
+                access.fetch, "pdf_to_text", side_effect=_extract_test_pdf_fallback
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
         self.api_requests: list[tuple[str, str, dict[str, str]]] = []
         self.cdn_requests: list[tuple[str, str, dict[str, str]]] = []

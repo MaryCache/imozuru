@@ -897,7 +897,10 @@ class QueueWriteTests(unittest.TestCase):
             topic = Path(tmp) / "topic"
             topic.mkdir()
             (Path(tmp) / "elsewhere.json").write_text("{}", encoding="utf-8")
-            (topic / "paywall-queue.json").symlink_to(Path(tmp) / "elsewhere.json")
+            try:
+                (topic / "paywall-queue.json").symlink_to(Path(tmp) / "elsewhere.json")
+            except OSError as exc:
+                self.skipTest(f"symlink を作成できない環境のためスキップ: {exc}")
             with self.assertRaises(biblio._core.Reject):
                 biblio.write_route_queue_item(str(topic), plan, now=NOW)
 

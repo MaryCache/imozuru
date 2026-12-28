@@ -32,6 +32,7 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _core  # noqa: E402
 import fetch  # noqa: E402
 
 SUPPORTED_EXTS = frozenset({".pdf", ".html", ".htm", ".md", ".txt"})
@@ -315,6 +316,7 @@ def ingest_inbox(
             if not p.name.startswith(".")
             and p.name != "_processed"
             and not p.name.endswith(".meta.json")
+            and not p.name.endswith(".unverified.pdf")
             and (p.is_file() or p.is_symlink())
         ),
         key=lambda p: p.name,
@@ -397,5 +399,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _core.ensure_utf8_stdio()
     sys.exit(main())

@@ -54,9 +54,11 @@ class Utf8StdioTests(unittest.TestCase):
             if path.name in ("_core.py", "palette.py", "skin.py"):
                 continue
             text = path.read_text(encoding="utf-8")
-            self.assertTrue(
-                'encoding="utf-8"' in text or "ensure_utf8_stdio" in text,
-                f"{path.name} の入口で標準出力が UTF-8 固定になっていない")
+            self.assertIn(
+                "ensure_utf8_stdio",
+                text,
+                f"{path.name} の入口で ensure_utf8_stdio() が呼ばれていない",
+            )
 
 
 class ManualOnlyQueueTests(unittest.TestCase):

@@ -313,6 +313,20 @@ class ProfileAndSandboxBoundaryW5Tests(unittest.TestCase):
         self.assertTrue((other_prof / "keep.txt").is_file())
 
 
+def _extract_test_pdf_fallback(pdf_path: Path) -> str:
+    raw = pdf_path.read_bytes().decode("latin-1", errors="ignore")
+    lines: list[str] = []
+    suffix = ") Tj T*"
+    for line in raw.splitlines():
+        if line.startswith("(") and line.endswith(suffix):
+            body = line[1:-len(suffix)]
+            body = body.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            lines.append(body)
+    text = "\n".join(lines)
+    pdf_path.with_suffix(".txt").write_text(text, encoding="utf-8")
+    return text
+
+
 class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
     """ブラウザ内ルート遮断・メタデータ抽出・DOI 不一致・3分類停止・サーキットブレーカーを検査する。"""
 
@@ -326,6 +340,12 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
         self.profile_dir = self.base / "dedicated-prof"
         self.profile_dir.mkdir(mode=0o700)
         access.init_access_config(self.topic, allow_browser_session=True, max_browser_fetches=10, now=FIXED_NOW)
+        if access.fetch.pdf_text_command(Path("dummy.pdf"), Path("dummy.txt")) is None:
+            patcher = mock.patch.object(
+                access.fetch, "pdf_to_text", side_effect=_extract_test_pdf_fallback
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_browser_route_aborts_private_ips_non_http_schemes_and_pirate_hosts(self) -> None:
         blocked_cases = [

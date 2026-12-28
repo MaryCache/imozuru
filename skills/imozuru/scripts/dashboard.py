@@ -3611,5 +3611,5 @@ def render(topics: list[dict], root: Path, served: bool = False, bundled: bool =
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _core.ensure_utf8_stdio()
     sys.exit(main())

@@ -1684,9 +1684,168 @@ def redact_secret_url(url: str, *, include_privacy: bool = False) -> str:
     return _redact_fallback_params(url, redact_keys=redact_keys)
 
 
-def redact_logged_url(url: str) -> str:
-    """ログ・台帳・公開成果物へ残す URL から秘密鍵とプライバシーパラメータ（mailto/email）を伏せる。"""
-    return redact_secret_url(url, include_privacy=True)
+_HOST_LIKE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}(?![A-Za-z0-9-]|\.[A-Za-z0-9-])"
+)
+
+
+def _redact_proxy_hosts_in_fragment(
+    text: str,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
+    """文字列断片中の機関固有非公開ホストおよび汎用プロキシホスト名をマスクする。"""
+    if not text:
+        return text
+    out = redact_private_hosts_in_text(text, institution_profile=institution_profile)
+
+    def _mask_token(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if is_proxy_host(tok, institution_profile=institution_profile):
+            return "[REDACTED_PROXY_HOST]"
+        return tok
+
+    return _HOST_LIKE_TOKEN_RE.sub(_mask_token, out)
+
+
+def _text_has_private_or_proxy_url(
+    text: str,
+    institution_profile: dict[str, object] | None = None,
+) -> bool:
+    """文字列または公開 URL の path/query/fragment に非公開・プロキシ URL/ホストが含まれるかを判定する。"""
+    if not text:
+        return False
+    # 完全な URL が渡された場合は path / query / fragment も個別に分離して埋め込みプロキシを検出する。
+    if "://" in text or text.startswith("//"):
+        try:
+            parts = urllib.parse.urlsplit(text)
+        except ValueError:
+            parts = None
+        if parts is not None and (parts.scheme or parts.netloc):
+            if parts.hostname and is_proxy_host(parts.hostname, institution_profile=institution_profile):
+                return True
+            for sub in (parts.path, parts.query, parts.fragment):
+                if sub and _text_has_private_or_proxy_url(sub, institution_profile=institution_profile):
+                    return True
+    unq1 = urllib.parse.unquote(text)
+    unq2 = urllib.parse.unquote(unq1)
+    variants: list[str] = []
+    for cand in (text, unq1, unq2):
+        if cand and cand not in variants:
+            variants.append(cand)
+    for candidate in variants:
+        if _redact_proxy_hosts_in_fragment(candidate, institution_profile=institution_profile) != candidate:
+            return True
+        for m in re.finditer(r"https?://[^\s\"'<>&#?]+", candidate, re.IGNORECASE):
+            if is_proxy_host(m.group(0), institution_profile=institution_profile):
+                return True
+    return False
+
+
+def redact_logged_url(
+    url: str,
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
+    """ログ・台帳・公開成果物へ残す URL から秘密鍵・連絡先・機関非公開プロキシホストを伏せる。"""
+    if not isinstance(url, str) or not url:
+        return ""
+    if is_proxy_host(url, institution_profile=institution_profile):
+        return "[REDACTED_PROXY_URL]"
+    out = redact_secret_url(url, include_privacy=True)
+    try:
+        parts = urllib.parse.urlsplit(out)
+    except ValueError:
+        return _redact_proxy_hosts_in_fragment(out, institution_profile=institution_profile)
+    query = parts.query
+    if query:
+        q_items: list[str] = []
+        for item in query.split("&"):
+            raw_key, sep, raw_val = item.partition("=")
+            key_has_priv = _text_has_private_or_proxy_url(raw_key, institution_profile=institution_profile)
+            if sep:
+                val_has_priv = _text_has_private_or_proxy_url(raw_val, institution_profile=institution_profile)
+                if key_has_priv and val_has_priv:
+                    q_items.append("[REDACTED]=[REDACTED]")
+                elif key_has_priv:
+                    q_items.append(f"[REDACTED]={raw_val}")
+                elif val_has_priv:
+                    q_items.append(f"{raw_key}=[REDACTED]")
+                else:
+                    q_items.append(item)
+            elif key_has_priv:
+                q_items.append("[REDACTED]")
+            else:
+                q_items.append(item)
+        query = "&".join(q_items)
+    path = parts.path
+    if path and _text_has_private_or_proxy_url(path, institution_profile=institution_profile):
+        segs: list[str] = []
+        for seg in path.split("/"):
+            if seg and _text_has_private_or_proxy_url(seg, institution_profile=institution_profile):
+                unq_seg = urllib.parse.unquote(urllib.parse.unquote(seg))
+                masked_seg = _redact_proxy_hosts_in_fragment(unq_seg, institution_profile=institution_profile)
+                if _text_has_private_or_proxy_url(masked_seg, institution_profile=institution_profile):
+                    segs.append("[REDACTED_PROXY_HOST]")
+                else:
+                    segs.append(urllib.parse.quote(masked_seg, safe=":@!$&'()*+,;=-._~[]"))
+            else:
+                segs.append(seg)
+        path = "/".join(segs)
+    frag = parts.fragment
+    if frag and _text_has_private_or_proxy_url(frag, institution_profile=institution_profile):
+        frag = "[REDACTED]"
+    out = urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, frag))
+    return _redact_proxy_hosts_in_fragment(out, institution_profile=institution_profile)
+
+
+def redact_private_hosts_in_text(
+    text: str,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
+    """文字列中の機関固有非公開ホストおよびそのサブドメインをマスクする。"""
+    if not text or institution_profile is None:
+        return text
+    priv = institution_private_hosts(institution_profile)
+    if not priv:
+        return text
+    out = text
+    for host in sorted(priv, key=len, reverse=True):
+        pat = re.compile(
+            r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)*"
+            + re.escape(host)
+            + r"(?![A-Za-z0-9-]|\.[A-Za-z0-9-])",
+            re.IGNORECASE,
+        )
+        out = pat.sub("[REDACTED_PROXY_HOST]", out)
+    return out
+
+
+def sanitize_work_key(
+    raw_key: object,
+    doi: str | None = None,
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
+    """work_key にプロキシ/機関固有ホストが含まれる場合、DOI キーまたはハッシュ化キーへ浄化する。"""
+    wk = str(raw_key or "").strip()
+    if not wk:
+        return doi_key(doi) if doi else ""
+    stripped = wk
+    for prefix in ("url:", "saved:", "proxy:"):
+        if stripped.lower().startswith(prefix):
+            stripped = stripped[len(prefix):].strip()
+            break
+    has_private = (
+        is_proxy_host(wk, institution_profile=institution_profile)
+        or (bool(stripped) and is_proxy_host(stripped, institution_profile=institution_profile))
+        or redact_private_hosts_in_text(wk, institution_profile=institution_profile) != wk
+    )
+    if not has_private:
+        return wk
+    if doi:
+        return doi_key(doi)
+    digest = hashlib.sha256(wk.encode("utf-8")).hexdigest()[:12]
+    return f"url:redacted-{digest}"
 
 
 def _iter_domain_suffixes(host: str) -> Iterator[str]:
@@ -1809,8 +1968,48 @@ def _is_academic_proxy_domain(labels: list[str]) -> bool:
     return any(lbl in _PROXY_ACADEMIC_LABELS for lbl in labels[:-1])
 
 
-def is_proxy_host(url_or_host: str) -> bool:
-    """機関プロキシ・認証基盤（EZproxy・OpenAthens・Shibboleth/学認等）のホストかを判定する純関数。
+def institution_private_hosts(
+    institution_profile: dict[str, object] | None,
+) -> frozenset[str]:
+    """機関プロファイル固有の非公開ホスト集合を返す（公開出版社ホストは除外）。"""
+    if not isinstance(institution_profile, dict):
+        return frozenset()
+    urls: list[str] = []
+    proxy_tpl = institution_profile.get("proxy_template")
+    if isinstance(proxy_tpl, str) and proxy_tpl.strip():
+        probe = proxy_tpl.strip().replace(
+            "{url_encoded}", "https%3A%2F%2Fdoi.org%2F10.1000%2Ftest"
+        ).replace("{url}", "https://doi.org/10.1000/test")
+        urls.append(probe)
+    for key in ("databases", "custom_databases"):
+        entries = institution_profile.get(key)
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and isinstance(entry.get("entry_url"), str):
+                    urls.append(entry["entry_url"])
+    overrides = institution_profile.get("entry_url_overrides")
+    if isinstance(overrides, dict):
+        for val in overrides.values():
+            if isinstance(val, str):
+                urls.append(val)
+
+    private: set[str] = set()
+    for raw in urls:
+        host = _extract_candidate_host(raw)
+        if not host or host in ("doi.org", "dx.doi.org"):
+            continue
+        # プロキシ書き換えホスト（例: academic-oup-com.gate.my-org.org）は公開ホスト扱いせず秘匿対象に残す。
+        if _find_direct_platform_by_host(host) is not None:
+            continue
+        private.add(host)
+    return frozenset(private)
+
+
+def is_proxy_host(
+    url_or_host: str,
+    institution_profile: dict[str, object] | None = None,
+) -> bool:
+    """機関プロキシ・認証基盤（EZproxy・OpenAthens・Shibboleth/学認等）や機関固有入口ホストかを判定する純関数。
 
     公開成果物への所属機関ドメイン漏洩を防ぐために使う。正当な出版社ホストは False を返す。
     """
@@ -1822,6 +2021,10 @@ def is_proxy_host(url_or_host: str) -> bool:
         return False
     except ValueError:
         pass
+    if institution_profile is not None:
+        priv = institution_private_hosts(institution_profile)
+        if host in priv or any(suf in priv for suf in _iter_domain_suffixes(host)):
+            return True
     labels = host.split(".")
     if len(labels) < 2:
         return False
@@ -3102,7 +3305,7 @@ def find_platform_by_name(name: str) -> Platform | None:
     return None
 
 
-def find_platform_by_host(host: str) -> Platform | None:
+def _find_direct_platform_by_host(host: str) -> Platform | None:
     host = host.lower().rstrip(".")
     best: Platform | None = None
     best_len = -1
@@ -3113,11 +3316,100 @@ def find_platform_by_host(host: str) -> Platform | None:
     return best
 
 
+def _find_proxy_rewritten_platform_by_host(
+    host: str,
+    institution_profile: dict[str, object] | None = None,
+) -> Platform | None:
+    """EZproxy 書き換えホスト（ドット区切り・ハイフン置換）から元のプラットフォームを復元する。"""
+    if not is_proxy_host(host, institution_profile=institution_profile):
+        return None
+    labels = host.split(".")
+    for idx in range(1, len(labels)):
+        proxy_suffix = ".".join(labels[idx:])
+        if not is_proxy_host(proxy_suffix, institution_profile=institution_profile):
+            continue
+        left_labels = labels[:idx]
+        direct = _find_direct_platform_by_host(".".join(left_labels))
+        if direct is not None:
+            return direct
+        left_tok = left_labels[-1]
+        best: Platform | None = None
+        best_len = -1
+        for p in PLATFORMS:
+            for h in p.hosts:
+                h_hyph = h.replace(".", "-")
+                if (left_tok == h_hyph or left_tok.endswith("-" + h_hyph)) and len(h) > best_len:
+                    best, best_len = p, len(h)
+        if best is not None:
+            return best
+    return None
+
+
+def find_platform_by_host(
+    host: str,
+    institution_profile: dict[str, object] | None = None,
+) -> Platform | None:
+    normalized = host.lower().rstrip(".")
+    if not normalized:
+        return None
+    direct = _find_direct_platform_by_host(normalized)
+    if direct is not None:
+        return direct
+    return _find_proxy_rewritten_platform_by_host(
+        normalized, institution_profile=institution_profile
+    )
+
+
 def find_platform_by_doi(doi: str) -> Platform | None:
     for p in PLATFORMS:
         if any(doi.startswith(prefix) for prefix in p.doi_prefixes):
             return p
     return None
+
+
+_PROXY_EMBEDDED_URL_PARAMS = frozenset({"url", "qurl", "target", "dest", "u"})
+
+
+def resolve_platforms(
+    doi: str | None = None,
+    url: str | None = None,
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> tuple[Platform, ...]:
+    """DOI プレフィックスと URL（EZproxy 書き換えホスト・プロキシ ?url= 埋め込み含む）から系統列を返す。"""
+    found: list[Platform] = []
+
+    def _add(plat: Platform | None) -> None:
+        if plat is not None and plat not in found:
+            found.append(plat)
+
+    if doi:
+        _add(find_platform_by_doi(doi))
+    if url:
+        host = _extract_candidate_host(url)
+        if host and host not in ("doi.org", "dx.doi.org"):
+            _add(find_platform_by_host(host, institution_profile=institution_profile))
+        if is_proxy_host(url, institution_profile=institution_profile):
+            try:
+                parts = urllib.parse.urlsplit(url.strip())
+                params = urllib.parse.parse_qs(parts.query, keep_blank_values=False)
+            except ValueError:
+                params = {}
+            for key, values in params.items():
+                if key.lower() not in _PROXY_EMBEDDED_URL_PARAMS:
+                    continue
+                for val in values:
+                    inner = val.strip()
+                    if not inner.lower().startswith(("http://", "https://")):
+                        continue
+                    inner_doi = doi_from_url(inner)
+                    if inner_doi:
+                        _add(find_platform_by_doi(inner_doi))
+                    inner_host = _extract_candidate_host(inner)
+                    if inner_host and inner_host not in ("doi.org", "dx.doi.org"):
+                        _add(find_platform_by_host(inner_host, institution_profile=institution_profile))
+    found.sort(key=lambda p: 0 if p.manual_only else 1)
+    return tuple(found)
 
 
 def platform_catalog_search(query: str | None = None,
@@ -3194,15 +3486,12 @@ def catalog_search(query: str | None = None, route: str | None = None,
                    route_hint: str | None = None,
                    profile: dict[str, object] | None = None) -> list[dict[str, object]]:
     """カタログを検索する。profile 指定時はその機関で利用可能な DB だけ（独自 DB 含む）。"""
-    hints: tuple[str, ...] | None = None
-    if route_hint:
-        hints = (route_hint,)
-    elif route:
-        hints = ROUTE_TO_HINTS.get(route, ())
     q = _norm_key(query) if query else ""
     out: list[dict[str, object]] = []
     for e in (profile_catalog_entries(profile) if profile else load_catalog()):
-        if hints is not None and e.get("route_hint") not in hints:
+        if route_hint is not None and e.get("route_hint") != route_hint:
+            continue
+        if route is not None and e.get("route") != route:
             continue
         if q:
             hay = _norm_key(" ".join([
@@ -3375,6 +3664,31 @@ def build_pdf_url(platform: Platform, doi: str | None = None) -> str | None:
                               doi_suffix=suffix)
 
 
+def _validate_proxy_template_str(
+    raw: object,
+    field: str = "proxy_template",
+) -> str | None:
+    """機関プロキシ URL テンプレートが https://・非 IP・有効プレースホルダを持つことを検証する。"""
+    if raw is None:
+        return None
+    proxy = _clean_text(str(raw), field, max_len=2000)
+    if not proxy:
+        return None
+    if "{url}" not in proxy and "{url_encoded}" not in proxy:
+        raise Reject("proxy_template には {url} または {url_encoded} が必要です")
+    probe = proxy.replace(
+        "{url_encoded}", "https%3A%2F%2Fdoi.org%2F10.1000%2Ftest"
+    ).replace("{url}", "https://doi.org/10.1000/test")
+    validate_url(probe, field)
+    parts = urllib.parse.urlsplit(probe)
+    if parts.scheme.lower() != "https":
+        raise Reject("proxy_template は https:// で指定してください")
+    host_l = ascii_host(parts.hostname or "").lower().rstrip(".")
+    if is_ip_literal(host_l):
+        raise Reject("proxy_template に IP リテラルは指定できません")
+    return proxy
+
+
 def build_proxy_url(proxy_template: str | None, target_url: str) -> str | None:
     """機関プロキシ経由 URL を組み立てる。
 
@@ -3382,18 +3696,22 @@ def build_proxy_url(proxy_template: str | None, target_url: str) -> str | None:
     コードに埋め込まない。テンプレート例（プレースホルダ）:
     https://ezproxy.example.ac.jp/login?url={url_encoded}
     https://go.openathens.net/redirector/example.ac.jp?url={url_encoded}
-    {url} はそのまま、{url_encoded} はパーセント符号化して入れる。
+    {url} がクエリ値位置にある場合や対象 URL に & / # を含む場合は、
+    外側クエリの汚染を防ぐためパーセント符号化して展開する。
     """
-    if not proxy_template or "{url" not in proxy_template:
-        return None
     try:
-        if validate_url(target_url, "--url") is None:
-            return None
+        valid_tpl = _validate_proxy_template_str(proxy_template, "--proxy-template")
+        valid_target = validate_url(target_url, "--url")
     except Reject:
         return None
-    out = proxy_template.replace(
-        "{url_encoded}", urllib.parse.quote(target_url, safe=""))
-    out = out.replace("{url}", target_url)
+    if not valid_tpl or valid_target is None:
+        return None
+    encoded_target = urllib.parse.quote(valid_target, safe="")
+    out = valid_tpl.replace("{url_encoded}", encoded_target)
+    if "{url}" in out:
+        in_query = "{url}" in out.partition("?")[2]
+        needs_encode = in_query or "&" in valid_target or "#" in valid_target
+        out = out.replace("{url}", encoded_target if needs_encode else valid_target)
     try:
         return validate_url(out, "--proxy-template")
     except Reject:
@@ -3441,26 +3759,34 @@ def validate_url(raw: str | None, field: str = "--url") -> str | None:
     try:
         parts = urllib.parse.urlsplit(text)
         host = parts.hostname
-        _ = parts.port  # 不正ポートはここで ValueError
+        port = parts.port  # 不正ポートはここで ValueError
+        if port is not None and port > 65535:
+            raise ValueError("ポートが範囲外")
+        if not _PORT_TEXT.fullmatch(parts.netloc.rpartition("@")[2]):
+            raise ValueError("ポートが ASCII 数字でない")
     except ValueError:
         raise Reject(f"{field} の URL が不正です") from None
     if parts.scheme.lower() not in ("http", "https") or not host:
         raise Reject(f"{field} は http(s) URL のみ受け付けます")
-    if parts.username or parts.password:
-        raise Reject(f"{field} に認証情報を含めないでください")
-    host_l = host.lower().rstrip(".")
-    if host_l == "localhost" or host_l.endswith(".local"):
+    if parts.username or parts.password or "@" in parts.netloc or "%" in parts.netloc:
+        raise Reject(f"{field} に認証情報や不正なホスト表記を含めないでください")
+    try:
+        host_ascii = ascii_host(host)
+    except ValueError:
+        raise Reject(f"{field} のホスト名が不正です") from None
+    host_l = host_ascii.lower().rstrip(".")
+    if host_l in ("localhost", "localhost.localdomain") or host_l.endswith(".local"):
         raise Reject(f"{field} が手元・内側の宛先を指しています")
     try:
-        ip = ipaddress.ip_address(host_l)
+        ip = ipaddress.ip_address(host_l.split("%", 1)[0])
     except ValueError:
         ip = None
-    if ip is not None and (ip.is_private or ip.is_loopback or ip.is_link_local
-                           or ip.is_reserved or ip.is_unspecified):
+    if ip is not None:
+        if any(not is_public_ip(inner) for inner in addresses_inside(ip)):
+            raise Reject(f"{field} が手元・内側の宛先を指しています")
+    elif is_ip_literal(host_l):
         raise Reject(f"{field} が手元・内側の宛先を指しています")
-    labels = set(re.split(r"[.\-]", host_l))
-    if labels & _PIRATE_LABELS or any(
-            lab in host_l for lab in ("sci-hub", "annas-archive", "z-library")):
+    if is_pirate_host(host_l):
         raise Reject("海賊版サイトへの経路は作りません")
     return text
 
@@ -3507,13 +3833,7 @@ def normalize_institution_profile(raw: object) -> dict[str, object]:
     if not pid or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,99}", pid):
         raise Reject("機関プロファイルの id は英数字・ハイフン・アンダースコアで指定してください")
     name = _clean_text(str(raw.get("name") or pid), "institution name", max_len=200)
-    proxy = raw.get("proxy_template")
-    if proxy is not None:
-        proxy = _clean_text(str(proxy), "proxy_template", max_len=2000)
-        if proxy and "{url" not in proxy:
-            raise Reject("proxy_template には {url} または {url_encoded} が必要です")
-        if proxy and build_proxy_url(proxy, "https://example.org/") is None:
-            raise Reject("proxy_template が http(s) URL の形になっていません")
+    proxy = _validate_proxy_template_str(raw.get("proxy_template"), "proxy_template")
     platforms = _profile_str_list(raw.get("platforms"), "platforms")
     unknown = [x for x in platforms if x not in _BY_ID]
     if unknown:
@@ -3545,14 +3865,39 @@ def normalize_institution_profile(raw: object) -> dict[str, object]:
         title = _clean_text(str(item.get("title") or ""), "custom_databases.title", max_len=300)
         if not title:
             raise Reject("custom_databases に題名の無い項目があります")
-        family = str(item.get("platform_family") or "").strip() or None
-        plat = _BY_ID.get(family) if family else None
-        manual = bool(item.get("manual_only")) or bool(plat and plat.manual_only)
+        raw_family = item.get("platform_family")
+        if raw_family is not None and not isinstance(raw_family, str):
+            raise Reject("custom_databases.platform_family は文字列で指定してください")
+        family_raw = raw_family.strip() if isinstance(raw_family, str) else ""
+        plat: Platform | None = None
+        if family_raw:
+            plat = _BY_ID.get(family_raw) or find_platform_by_name(family_raw)
+            if plat is None:
+                raise Reject(f"custom_databases.platform_family に未知の系統があります: {family_raw!r}")
+            family: str | None = plat.id
+        else:
+            family = None
+        entry_url = (
+            validate_url(str(item["entry_url"]), "custom_databases.entry_url")
+            if item.get("entry_url")
+            else None
+        )
+        proxy_hint_profile = {"proxy_template": proxy} if proxy else None
+        host_plats = (
+            resolve_platforms(url=entry_url, institution_profile=proxy_hint_profile)
+            if (plat is None and entry_url)
+            else ()
+        )
+        host_plat = host_plats[0] if host_plats else None
+        manual = (
+            bool(item.get("manual_only"))
+            or bool(plat and plat.manual_only)
+            or bool(host_plat and host_plat.manual_only)
+        )
         custom.append({
             "title": title,
             "platform_family": family,
-            "entry_url": validate_url(str(item["entry_url"]), "custom_databases.entry_url")
-            if item.get("entry_url") else None,
+            "entry_url": entry_url,
             "manual_only": manual,
         })
     overrides: dict[str, str] = {}
@@ -3607,7 +3952,8 @@ def profile_catalog_entries(profile: dict[str, object]) -> list[dict[str, object
     """その機関で利用可能な DB だけを返す（カタログ選択＋独自 DB、入口 URL 上書き付き）。"""
     platforms = set(profile.get("platforms") or [])  # type: ignore[arg-type]
     chosen = { _norm_key(str(d["title"])): d for d in profile.get("databases") or [] }  # type: ignore[union-attr]
-    restrict = bool(platforms or chosen)
+    custom = profile.get("custom_databases") or []  # type: ignore[assignment]
+    restrict = bool(platforms or chosen or custom)
     overrides = profile.get("entry_url_overrides") or {}
     out: list[dict[str, object]] = []
     for entry in load_catalog():
@@ -3621,9 +3967,19 @@ def profile_catalog_entries(profile: dict[str, object]) -> list[dict[str, object
             e["entry_url"] = entry_url
         e["institution_id"] = profile["id"]
         out.append(e)
-    for c in profile.get("custom_databases") or []:  # type: ignore[union-attr]
+    for c in custom:  # type: ignore[union-attr]
         plat = _BY_ID.get(str(c.get("platform_family") or ""))
-        manual = bool(c.get("manual_only")) or bool(plat and plat.manual_only)
+        host_plats = (
+            resolve_platforms(url=str(c["entry_url"]), institution_profile=profile)
+            if (plat is None and c.get("entry_url"))
+            else ()
+        )
+        host_plat = host_plats[0] if host_plats else None
+        manual = (
+            bool(c.get("manual_only"))
+            or bool(plat and plat.manual_only)
+            or bool(host_plat and host_plat.manual_only)
+        )
         out.append({
             "title": c["title"], "subtitle": None,
             "platform": plat.name if plat else None,
@@ -3640,13 +3996,88 @@ def profile_catalog_entries(profile: dict[str, object]) -> list[dict[str, object
     return out
 
 
+def match_custom_database(
+    url: str | None,
+    institution_profile: dict[str, object] | None,
+) -> dict[str, object] | None:
+    """institution_profile の custom_databases からパス境界・クエリ境界で該当 DB を返す。"""
+    if not url or not isinstance(institution_profile, dict):
+        return None
+    raw_custom = institution_profile.get("custom_databases")
+    if not isinstance(raw_custom, list) or not raw_custom:
+        return None
+    try:
+        u_parts = urllib.parse.urlsplit(url.strip())
+        u_port = u_parts.port
+    except ValueError:
+        return None
+    u_scheme = u_parts.scheme.lower()
+    u_host = (u_parts.hostname or "").lower().rstrip(".")
+    if u_scheme not in ("http", "https") or not u_host:
+        return None
+    u_eff_port = u_port if u_port is not None else (443 if u_scheme == "https" else 80)
+    u_path = u_parts.path or "/"
+    u_query = u_parts.query or ""
+
+    matches: list[dict[str, object]] = []
+    for cdb in raw_custom:
+        if not isinstance(cdb, dict):
+            continue
+        entry_url = str(cdb.get("entry_url") or "").strip()
+        if not entry_url:
+            continue
+        try:
+            e_parts = urllib.parse.urlsplit(entry_url)
+            e_port = e_parts.port
+        except ValueError:
+            continue
+        e_scheme = e_parts.scheme.lower()
+        e_host = (e_parts.hostname or "").lower().rstrip(".")
+        if e_scheme not in ("http", "https") or not e_host:
+            continue
+        e_eff_port = e_port if e_port is not None else (443 if e_scheme == "https" else 80)
+        if u_eff_port != e_eff_port and u_scheme == e_scheme:
+            continue
+        if u_port is not None and e_port is not None and u_port != e_port:
+            continue
+
+        e_path = e_parts.path or ""
+        e_query = e_parts.query or ""
+        # 入口 URL がホスト直下（空パスまたは / のみ、かつクエリ無し）のときだけ同一ホスト＋サブドメイン一致とする。
+        if e_path in ("", "/") and not e_query:
+            if u_host == e_host or u_host.endswith("." + e_host):
+                matches.append(cdb)
+            continue
+
+        if u_host != e_host:
+            continue
+        if e_query:
+            if u_path.rstrip("/") == e_path.rstrip("/") and (
+                u_query == e_query or u_query.startswith(e_query + "&")
+            ):
+                matches.append(cdb)
+        else:
+            e_base = e_path.rstrip("/")
+            if u_path == e_base or u_path.startswith(e_base + "/"):
+                matches.append(cdb)
+
+    if not matches:
+        return None
+    for cdb in matches:
+        plat = _BY_ID.get(str(cdb.get("platform_family") or ""))
+        if bool(cdb.get("manual_only")) or bool(plat and plat.manual_only):
+            return cdb
+    return matches[0]
+
+
 def profile_platform_ids(profile: dict[str, object] | None) -> set[str] | None:
     """その機関で利用可能な系統 id の集合。制限が無ければ None（全系統）。"""
     if not profile:
         return None
     platforms = set(profile.get("platforms") or [])  # type: ignore[arg-type]
     chosen = profile.get("databases") or []
-    if not platforms and not chosen:
+    custom = profile.get("custom_databases") or []
+    if not platforms and not chosen and not custom:
         return None
     ids = set(platforms)
     for entry in profile_catalog_entries(profile):
@@ -3789,7 +4220,21 @@ def build_route_plan(
     url_n = validate_url(url)
     title_n = _clean_text(title, "--title")
     db_n = _clean_text(db, "--db", max_len=200)
-    oa_list = [u for u in (validate_url(u, "--oa-url") for u in (oa_urls or [])) if u]
+    raw_oa_list = [u for u in (validate_url(u, "--oa-url") for u in (oa_urls or [])) if u]
+    oa_list: list[str] = []
+    warnings: list[str] = []
+    excluded_private_oa = False
+    for u in raw_oa_list:
+        if is_proxy_host(u, institution_profile=institution_profile) or _text_has_private_or_proxy_url(
+            u, institution_profile=institution_profile
+        ):
+            excluded_private_oa = True
+        else:
+            oa_list.append(u)
+    if excluded_private_oa:
+        warnings.append(
+            "非公開・プロキシホストを含む --oa-url は無料 OA 候補から除外しました。"
+        )
     if doi_n is None:
         doi_n = doi_from_url(url_n)
     if not (doi_n or url_n or title_n or db_n):
@@ -3802,7 +4247,6 @@ def build_route_plan(
 
     platform: Platform | None = None
     matched_by: str | None = None
-    warnings: list[str] = []
     catalog_entry: dict[str, object] | None = None
     if db_n:
         catalog_entry = find_catalog_entry(db_n, institution_profile)
@@ -3820,13 +4264,31 @@ def build_route_plan(
             warnings.append(
                 f"DB 名 {db_n!r} はカタログに無いため、出版社・ホストから判定します。"
                 "大学図書館データベース一覧で契約有無を確認してください。")
-    if platform is None and url_n:
-        host = urllib.parse.urlsplit(url_n).hostname or ""
-        platform = find_platform_by_host(host)
-        matched_by = "url_host" if platform else None
-    if platform is None and doi_n:
-        platform = find_platform_by_doi(doi_n)
-        matched_by = "doi_prefix" if platform else None
+    db_platform = platform
+    host_plats = (
+        resolve_platforms(url=url_n, institution_profile=institution_profile)
+        if url_n
+        else ()
+    )
+    host_platform = host_plats[0] if host_plats else None
+    doi_platform = find_platform_by_doi(doi_n) if doi_n else None
+    if doi_platform is not None and doi_platform.manual_only:
+        work_platform: Platform | None = doi_platform
+    elif host_platform is not None and host_platform.manual_only:
+        work_platform = host_platform
+    else:
+        work_platform = host_platform or doi_platform
+    use_work_route = (
+        work_platform is not None
+        and (
+            db_platform is None
+            or db_platform.kind in ("aggregator", "index", "open_db", "portal")
+            or work_platform.manual_only
+        )
+    )
+    if use_work_route:
+        platform = work_platform
+        matched_by = "url_host" if work_platform is host_platform else "doi_prefix"
 
     profile_ids = profile_platform_ids(institution_profile)
     platform_available = profile_ids is None or platform is None or platform.id in profile_ids
@@ -3837,7 +4299,23 @@ def build_route_plan(
         warnings.append(f"{platform.name} は機関プロファイル {institution_profile['id']!r} の"
                         "利用可能系統に含まれていないため、機関経路・公式 TDM 段は作りません。"
                         "無料 OA と手動 inbox のみです。")
-    canonical_url = f"https://doi.org/{doi_n}" if doi_n else url_n
+    url_is_private = bool(
+        url_n
+        and (
+            is_proxy_host(url_n, institution_profile=institution_profile)
+            or _text_has_private_or_proxy_url(url_n, institution_profile=institution_profile)
+        )
+    )
+    if doi_n:
+        canonical_url: str | None = f"https://doi.org/{doi_n}"
+    elif url_n:
+        canonical_url = (
+            UNKNOWN_ORIGIN
+            if url_is_private
+            else redact_logged_url(url_n, institution_profile=institution_profile)
+        )
+    else:
+        canonical_url = None
     source_name = name.strip() if name and name.strip() else slugify_name(
         title_n, doi_n, platform)
     if not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,79}", source_name):
@@ -3845,18 +4323,41 @@ def build_route_plan(
 
     search_url = search_url_for(platform, catalog_entry, title_n)
 
-    if platform is not None:
-        warnings.extend(platform.warnings)
+    for plat_warn in (db_platform, platform, work_platform):
+        if plat_warn is not None:
+            for warn in plat_warn.warnings:
+                if warn not in warnings:
+                    warnings.append(warn)
+    matched_custom_manual: dict[str, object] | None = None
+    for cand_url in ([url_n] if url_n else []) + raw_oa_list:
+        cdb = match_custom_database(cand_url, institution_profile)
+        if cdb is None:
+            continue
+        cdb_plat = _BY_ID.get(str(cdb.get("platform_family") or ""))
+        if bool(cdb.get("manual_only")) or bool(cdb_plat is not None and cdb_plat.manual_only):
+            matched_custom_manual = cdb
+            break
+
     catalog_hint = str(catalog_entry.get("route_hint") or "") if catalog_entry else ""
     catalog_route = str(catalog_entry.get("route") or "") if catalog_entry else ""
-    manual_only = bool(catalog_entry and catalog_entry.get("manual_only")) or \
-        (not catalog_route and bool(platform is not None and platform.manual_only)) or \
-        (not catalog_route and catalog_hint in ("manual_only", "non_article"))
+    manual_only = (
+        bool(catalog_entry and catalog_entry.get("manual_only"))
+        or bool(matched_custom_manual is not None)
+        or bool(db_platform is not None and db_platform.manual_only)
+        or bool(platform is not None and platform.manual_only)
+        or bool(work_platform is not None and work_platform.manual_only)
+        or (catalog_hint in ("manual_only", "non_article"))
+    )
     if catalog_hint == "non_article":
         warnings.append("カタログ分類は non_article（新聞・統計・辞書・電子ブック等）であり、"
                         "論文全文の自動取得対象ではない。手動確認のみ。")
     elif catalog_hint == "manual_only":
         warnings.append("カタログ分類は manual_only であり、自動取得経路は作らない。")
+    elif matched_custom_manual is not None and catalog_entry is None:
+        warnings.append(
+            f"独自 DB {matched_custom_manual.get('title')!r} は manual_only のため、"
+            "TDM・機関ブラウザの自動取得経路は作らない。"
+        )
 
     # 主経路の決定。OA URL が明示されていれば、出版社が有料系でも OA を先に試す。
     if catalog_route == ROUTE_UNSUPPORTED and not oa_list:
@@ -3867,6 +4368,8 @@ def build_route_plan(
         route_type = ROUTE_OA
     elif manual_only:
         route_type = ROUTE_MANUAL
+    elif use_work_route:
+        route_type = work_platform.primary_route  # type: ignore[union-attr]
     elif catalog_route in ROUTE_TYPES and catalog_route != ROUTE_UNSUPPORTED:
         route_type = catalog_route
     elif platform is not None:
@@ -3886,7 +4389,10 @@ def build_route_plan(
 
     if not platform_available and route_type in (ROUTE_INST, ROUTE_TDM):
         route_type = ROUTE_OA if (oa_list or doi_n or url_n) else ROUTE_MANUAL
-    fetch_target = oa_list[0] if oa_list else (url_n or canonical_url)
+    fetch_target = oa_list[0] if oa_list else (
+        (None if url_is_private else url_n)
+        or (canonical_url if canonical_url != UNKNOWN_ORIGIN else None)
+    )
     steps: list[dict[str, object]] = []
 
     def step(route: str, action: str, command: str | None,
@@ -3913,8 +4419,14 @@ def build_route_plan(
                    "--topic", topic, "--log", "--round", "1"]),
              notes="候補の oa_urls があれば route --oa-url で計画を作り直す。")
 
-    # 2. 公式 TDM（access.py 対応出版社のみ）
-    if platform_available and platform is not None and platform.primary_route == ROUTE_TDM and doi_n:
+    # 2. 公式 TDM（access.py 対応出版社のみ、かつ manual-only では絶対に出さない）
+    if (
+        platform_available
+        and not manual_only
+        and platform is not None
+        and platform.primary_route == ROUTE_TDM
+        and doi_n
+    ):
         step(ROUTE_TDM, f"{platform.name} 公式 TDM API で取得する（access.py）",
              _cmd([python_command(), _script("access.py"), "fetch", topic,
                    "--doi", doi_n, "--name", source_name]),
@@ -3967,10 +4479,10 @@ def build_route_plan(
     for u in oa_list:
         urls_to_try.append({"url": u, "purpose": "oa_full_text",
                             "route_type": ROUTE_OA, "requires_opt_in": False})
-    if url_n and url_n not in oa_list:
+    if url_n and not url_is_private and url_n not in oa_list:
         urls_to_try.append({"url": url_n, "purpose": "given_url",
                             "route_type": ROUTE_OA, "requires_opt_in": False})
-    if canonical_url and canonical_url not in oa_list and canonical_url != url_n:
+    if canonical_url and canonical_url != UNKNOWN_ORIGIN and canonical_url not in oa_list and canonical_url != url_n:
         urls_to_try.append({"url": canonical_url, "purpose": "canonical_doi",
                             "route_type": ROUTE_OA, "requires_opt_in": False})
     if search_url:
@@ -3984,7 +4496,7 @@ def build_route_plan(
                                 "route_type": route_type,
                                 "requires_opt_in": route_type == ROUTE_INST,
                                 "template_verification": platform.template_verification})
-        pdf_url = build_pdf_url(platform, doi_n)
+        pdf_url = None if manual_only else build_pdf_url(platform, doi_n)
         if pdf_url and pdf_url not in {u["url"] for u in urls_to_try}:
             urls_to_try.append({"url": pdf_url, "purpose": "platform_pdf",
                                 "route_type": route_type,
@@ -4000,18 +4512,30 @@ def build_route_plan(
                       if institution_profile else os.environ.get("IMOZURU_PROXY_TEMPLATE", ""))
     proxy_url = None
     if proxy_template and not manual_only and platform_available:
+        proxy_canon = canonical_url if (canonical_url and canonical_url != UNKNOWN_ORIGIN) else None
         for target in (search_url, entry_url or None,
-                       platform.home_url if platform else None, canonical_url):
+                       platform.home_url if platform else None, proxy_canon):
             if target:
                 proxy_url = build_proxy_url(proxy_template, target)
                 if proxy_url:
                     urls_to_try.append({"url": proxy_url, "purpose": "institution_proxy",
                                         "route_type": ROUTE_INST, "requires_opt_in": True})
                     break
+    if proxy_url is None and url_is_private and not manual_only and platform_available and url_n:
+        proxy_url = redact_secret_url(url_n, include_privacy=True)
     queue_item: dict[str, object] | None = None
     if canonical_url:
+        work_key = (
+            f"doi:{doi_n}"
+            if doi_n
+            else (
+                f"proxy:{hashlib.sha256(url_n.encode('utf-8')).hexdigest()[:12]}"
+                if (url_is_private and url_n)
+                else canonical_url
+            )
+        )
         queue_item = {
-            "work_key": f"doi:{doi_n}" if doi_n else canonical_url,
+            "work_key": work_key,
             "expected_name": source_name,
             "expected_files": [f"inbox/{source_name}.pdf", f"inbox/{source_name}.html"],
             "sidecar_meta": f"inbox/{source_name}.meta.json",
@@ -4021,7 +4545,7 @@ def build_route_plan(
             "doi": doi_n,
             "canonical_url": canonical_url,
             "publisher_hint": platform.id if platform else None,
-            "proxy_url": proxy_url,
+            "proxy_url": None if manual_only else proxy_url,
             "last_fail_reason": None,
             "status": "pending",
             "route_type": route_type,
@@ -4052,9 +4576,15 @@ def build_route_plan(
         "platform_home_url": platform.home_url if platform else None,
         "search_possible": bool(catalog_entry.get("search_possible"))
         if catalog_entry else search_url is not None,
-        "fulltext_route": (str(catalog_entry.get("fulltext_route"))
-                           if catalog_entry and catalog_entry.get("fulltext_route")
-                           else route_type),
+        "fulltext_route": (
+            route_type
+            if (manual_only or use_work_route)
+            else (
+                str(catalog_entry.get("fulltext_route"))
+                if catalog_entry and catalog_entry.get("fulltext_route")
+                else route_type
+            )
+        ),
         "urls_to_try": urls_to_try,
         "steps": steps,
         "required_user_opt_in": _opt_in_steps(

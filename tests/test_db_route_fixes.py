@@ -84,7 +84,7 @@ class SearchUrlFixTests(unittest.TestCase):
             plan = _core.build_route_plan(db=db, title="brain")
             routes = [s["route_type"] for s in plan["steps"]]
             self.assertNotIn("institutional_browser", routes, db)
-            self.assertNotIn("official_tdm", routes, db)
+            self.assertNotIn("publisher_tdm", routes, db)
             manual = [s for s in plan["steps"] if s["route_type"] == "manual_inbox"]
             self.assertTrue(manual, db)
             notes = manual[-1]["notes"]

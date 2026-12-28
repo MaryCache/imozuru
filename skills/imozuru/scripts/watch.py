@@ -616,5 +616,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     # 記事の題と冒頭を出すので、端末の文字コードに無い字（cp932 の à など）で落ちないようにする
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _core.ensure_utf8_stdio()
     sys.exit(main())

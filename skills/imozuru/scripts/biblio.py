@@ -134,17 +134,22 @@ def sanitize_biblio_text(value: object) -> str:
     return " ".join("".join(out).split())
 
 
-def redact_text_secrets(text: object) -> str:
+def redact_text_secrets(
+    text: object,
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
     """自由文やエラー文字列の中の URL クエリ秘密鍵・連絡先メール・プロキシURLおよび環境変数の生秘密値をマスクする。"""
     cleaned = sanitize_biblio_text(text)
 
     def _mask_url(match: re.Match[str]) -> str:
         raw_url = match.group(0)
-        if _core.is_proxy_host(raw_url):
+        if _core.is_proxy_host(raw_url, institution_profile=institution_profile):
             return "[REDACTED_PROXY_URL]"
-        return _core.redact_logged_url(raw_url)
+        return _core.redact_logged_url(raw_url, institution_profile=institution_profile)
 
     cleaned = _URL_IN_TEXT.sub(_mask_url, cleaned)
+    cleaned = _core.redact_private_hosts_in_text(cleaned, institution_profile=institution_profile)
     for env_name in _SECRET_ENV_NAMES:
         secret = os.environ.get(env_name, "").strip()
         if secret:
@@ -167,11 +172,16 @@ def sanitize_ris_value(value: object) -> str:
     return sanitize_biblio_text(value)
 
 
-def safe_canonical_url(doi: object, fallback_url: object) -> str | None:
+def safe_canonical_url(
+    doi: object,
+    fallback_url: object,
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> str | None:
     """DOI があれば正規 DOI URL を優先し、無ければ http(s)・非海賊版・非プロキシ・秘密除去済みの URL のみ返す。
 
-    機関プロキシ URL（ezproxy / OpenAthens / Shibboleth 等）が fallback_url に入っていても、
-    DOI がある文献は https://doi.org/<doi> へ正規化し、DOI 無しなら None を返して公開漏洩を防ぐ。
+    機関プロキシ URL（ezproxy / OpenAthens / Shibboleth 等）や機関固有ホストが fallback_url に
+    入っていても、DOI がある文献は https://doi.org/<doi> へ正規化し、DOI 無しなら None を返して公開漏洩を防ぐ。
     """
     norm_doi = fetch.normalize_doi(str(doi or ""))
     if norm_doi:
@@ -186,9 +196,14 @@ def safe_canonical_url(doi: object, fallback_url: object) -> str | None:
         return None
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         return None
-    if parts.username or parts.password or _core.is_pirate_host(raw) or _core.is_proxy_host(raw):
+    if (
+        parts.username
+        or parts.password
+        or _core.is_pirate_host(raw)
+        or _core.is_proxy_host(raw, institution_profile=institution_profile)
+    ):
         return None
-    return _core.redact_logged_url(raw)
+    return _core.redact_logged_url(raw, institution_profile=institution_profile)
 
 
 def _require_topic_dir(topic: Path) -> Path:
@@ -231,18 +246,25 @@ def _read_topic_jsonl(real_topic: Path, filename: str) -> list[dict[str, object]
 # 1. BibTeX / RIS エクスポート
 # ---------------------------------------------------------------------------
 
-def build_citation_key(record: dict[str, object], used_keys: set[str]) -> str:
+def build_citation_key(
+    record: dict[str, object],
+    used_keys: set[str],
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
     """[A-Za-z0-9_:-]{1,64} に厳密適合する一意な引用キーを生成し、衝突時は a, b... を付与する。"""
     authors = record.get("authors") if isinstance(record.get("authors"), list) else []
     first_family = ""
     if authors and isinstance(authors[0], dict):
-        first_family = str(authors[0].get("family") or "")
+        first_family = redact_text_secrets(
+            authors[0].get("family"), institution_profile=institution_profile
+        )
     ascii_author = re.sub(r"[^A-Za-z0-9]+", "", unicodedata.normalize("NFKD", first_family)).lower()[:20]
     if not ascii_author:
         ascii_author = re.sub(r"[^A-Za-z0-9]+", "", str(record.get("expected_source_name") or "").split("-")[0]).lower()[:16] or "ref"
 
     raw_year = record.get("year")
-    pub = str(record.get("published") or "")
+    pub = redact_text_secrets(record.get("published"), institution_profile=institution_profile)
     if type(raw_year) is int and 1000 <= raw_year <= 9999:
         year_part = str(raw_year)
     elif len(pub) >= 4 and pub[:4].isascii() and pub[:4].isdigit():
@@ -250,12 +272,17 @@ def build_citation_key(record: dict[str, object], used_keys: set[str]) -> str:
     else:
         year_part = "nd"
 
-    title = str(record.get("title") or "")
+    title = redact_text_secrets(record.get("title"), institution_profile=institution_profile)
     ascii_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", unicodedata.normalize("NFKD", title))]
     if ascii_words:
         title_part = ascii_words[0][:18]
     else:
-        seed = str(record.get("work_key") or record.get("doi") or record.get("primary_url") or title)
+        safe_wk = _core.sanitize_work_key(
+            record.get("work_key"),
+            fetch.normalize_doi(str(record.get("doi") or "")) or None,
+            institution_profile=institution_profile,
+        )
+        seed = str(safe_wk or record.get("doi") or redact_text_secrets(record.get("primary_url"), institution_profile=institution_profile) or title)
         title_part = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8]
 
     base = f"{ascii_author}_{year_part}_{title_part}"[:58]
@@ -282,15 +309,25 @@ def build_citation_key(record: dict[str, object], used_keys: set[str]) -> str:
         seq += 1
 
 
-def format_bibtex_entry(record: dict[str, object], citation_key: str) -> str:
+def format_bibtex_entry(
+    record: dict[str, object],
+    citation_key: str,
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
     """単一書誌レコードから TeX インジェクション無害化済みの BibTeX エントリ文字列を組む。"""
     if not _CITATION_KEY_RE.fullmatch(citation_key):
         raise ValueError(f"不正な引用キー: {citation_key!r}")
-    venue = sanitize_biblio_text(record.get("venue"))
+    venue = redact_text_secrets(record.get("venue"), institution_profile=institution_profile)
     entry_type = "article" if venue else "misc"
 
     fields: list[tuple[str, str]] = []
-    title = escape_bibtex(record.get("title") or record.get("expected_source_name") or citation_key)
+    title = escape_bibtex(
+        redact_text_secrets(
+            record.get("title") or record.get("expected_source_name") or citation_key,
+            institution_profile=institution_profile,
+        )
+    )
     fields.append(("title", title))
 
     authors_raw = record.get("authors") if isinstance(record.get("authors"), list) else []
@@ -298,8 +335,8 @@ def format_bibtex_entry(record: dict[str, object], citation_key: str) -> str:
     for au in authors_raw:
         if not isinstance(au, dict):
             continue
-        fam = escape_bibtex(au.get("family"))
-        giv = escape_bibtex(au.get("given"))
+        fam = escape_bibtex(redact_text_secrets(au.get("family"), institution_profile=institution_profile))
+        giv = escape_bibtex(redact_text_secrets(au.get("given"), institution_profile=institution_profile))
         if fam:
             author_strs.append(f"{fam}, {giv}" if giv else fam)
     if author_strs:
@@ -309,14 +346,14 @@ def format_bibtex_entry(record: dict[str, object], citation_key: str) -> str:
         fields.append(("journal" if entry_type == "article" else "howpublished", escape_bibtex(venue)))
 
     year = record.get("year")
-    pub = sanitize_biblio_text(record.get("published"))
+    pub = redact_text_secrets(record.get("published"), institution_profile=institution_profile)
     if type(year) is int and 1000 <= year <= 9999:
         fields.append(("year", str(year)))
     elif len(pub) >= 4 and pub[:4].isascii() and pub[:4].isdigit():
         fields.append(("year", pub[:4]))
 
     for bib_key, rec_key in (("volume", "volume"), ("number", "issue"), ("pages", "pages")):
-        val = escape_bibtex(record.get(rec_key))
+        val = escape_bibtex(redact_text_secrets(record.get(rec_key), institution_profile=institution_profile))
         if val:
             fields.append((bib_key, val))
 
@@ -326,13 +363,15 @@ def format_bibtex_entry(record: dict[str, object], citation_key: str) -> str:
         if clean_doi:
             fields.append(("doi", clean_doi))
 
-    safe_url = safe_canonical_url(norm_doi or None, record.get("primary_url"))
+    safe_url = safe_canonical_url(
+        norm_doi or None, record.get("primary_url"), institution_profile=institution_profile
+    )
     if safe_url:
         clean_url = escape_bibtex_verbatim(safe_url)
         if clean_url:
             fields.append(("url", clean_url))
 
-    abstract = escape_bibtex(record.get("abstract"))
+    abstract = escape_bibtex(redact_text_secrets(record.get("abstract"), institution_profile=institution_profile))
     if abstract:
         fields.append(("abstract", abstract))
 
@@ -344,13 +383,20 @@ def format_bibtex_entry(record: dict[str, object], citation_key: str) -> str:
     return "\n".join(lines)
 
 
-def format_ris_entry(record: dict[str, object]) -> str:
+def format_ris_entry(
+    record: dict[str, object],
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
     """単一書誌レコードから改行タグ注入を無害化した RIS エントリ文字列を組む。"""
-    venue = sanitize_ris_value(record.get("venue"))
+    venue = redact_text_secrets(record.get("venue"), institution_profile=institution_profile)
     ris_type = "JOUR" if venue else "GEN"
     lines = [f"TY  - {ris_type}"]
 
-    title = sanitize_ris_value(record.get("title") or record.get("expected_source_name") or "Untitled")
+    title = redact_text_secrets(
+        record.get("title") or record.get("expected_source_name") or "Untitled",
+        institution_profile=institution_profile,
+    )
     if title:
         lines.append(f"TI  - {title}")
 
@@ -358,13 +404,13 @@ def format_ris_entry(record: dict[str, object]) -> str:
     for au in authors_raw:
         if not isinstance(au, dict):
             continue
-        fam = sanitize_ris_value(au.get("family"))
-        giv = sanitize_ris_value(au.get("given"))
+        fam = redact_text_secrets(au.get("family"), institution_profile=institution_profile)
+        giv = redact_text_secrets(au.get("given"), institution_profile=institution_profile)
         if fam:
             lines.append(f"AU  - {fam}, {giv}" if giv else f"AU  - {fam}")
 
     year = record.get("year")
-    pub = sanitize_ris_value(record.get("published"))
+    pub = redact_text_secrets(record.get("published"), institution_profile=institution_profile)
     if type(year) is int and 1000 <= year <= 9999:
         lines.append(f"PY  - {year}")
     elif len(pub) >= 4 and pub[:4].isascii() and pub[:4].isdigit():
@@ -374,14 +420,14 @@ def format_ris_entry(record: dict[str, object]) -> str:
 
     if venue:
         lines.append(f"JO  - {venue}")
-    vol = sanitize_ris_value(record.get("volume"))
+    vol = redact_text_secrets(record.get("volume"), institution_profile=institution_profile)
     if vol:
         lines.append(f"VL  - {vol}")
-    iss = sanitize_ris_value(record.get("issue"))
+    iss = redact_text_secrets(record.get("issue"), institution_profile=institution_profile)
     if iss:
         lines.append(f"IS  - {iss}")
 
-    pages = sanitize_ris_value(record.get("pages"))
+    pages = redact_text_secrets(record.get("pages"), institution_profile=institution_profile)
     if pages:
         if "-" in pages:
             sp, _, ep = pages.partition("-")
@@ -396,11 +442,13 @@ def format_ris_entry(record: dict[str, object]) -> str:
     if norm_doi:
         lines.append(f"DO  - {sanitize_ris_value(norm_doi)}")
 
-    safe_url = safe_canonical_url(norm_doi or None, record.get("primary_url"))
+    safe_url = safe_canonical_url(
+        norm_doi or None, record.get("primary_url"), institution_profile=institution_profile
+    )
     if safe_url:
-        lines.append(f"UR  - {sanitize_ris_value(safe_url)}")
+        lines.append(f"UR  - {redact_text_secrets(safe_url, institution_profile=institution_profile)}")
 
-    abstract = sanitize_ris_value(record.get("abstract"))
+    abstract = redact_text_secrets(record.get("abstract"), institution_profile=institution_profile)
     if abstract:
         lines.append(f"AB  - {abstract}")
 
@@ -431,7 +479,12 @@ def _candidate_url_keys(cand: dict[str, object]) -> set[str]:
     return keys
 
 
-def _collect_export_records(real_topic: Path, scope: str) -> list[dict[str, object]]:
+def _collect_export_records(
+    real_topic: Path,
+    scope: str,
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> list[dict[str, object]]:
     candidates = _read_topic_jsonl(real_topic, CANDIDATES_FILE)
     queries = _read_topic_jsonl(real_topic, QUERIES_FILE)
     corpus_rows = corpus.read_corpus_rows(real_topic)
@@ -441,7 +494,7 @@ def _collect_export_records(real_topic: Path, scope: str) -> list[dict[str, obje
         for h in qrow.get("hits") if isinstance(qrow.get("hits"), list) else []:
             if isinstance(h, dict) and isinstance(h.get("url"), str):
                 uk = _core.normalize_url_key(h["url"])
-                t = sanitize_biblio_text(h.get("title"))
+                t = redact_text_secrets(h.get("title"), institution_profile=institution_profile)
                 if uk and t and uk not in title_by_ukey:
                     title_by_ukey[uk] = t
 
@@ -489,7 +542,7 @@ def _collect_export_records(real_topic: Path, scope: str) -> list[dict[str, obje
             "year": year,
             "published": pub if pub and pub != _core.UNKNOWN_ORIGIN else None,
             "venue": None,
-            "primary_url": safe_canonical_url(doi, raw_url) or "",
+            "primary_url": safe_canonical_url(doi, raw_url, institution_profile=institution_profile) or "",
             "expected_source_name": nm,
         })
         if uk:
@@ -506,6 +559,7 @@ def export_bibliography(
     fmt: str = "both",
     scope: str = "candidates",
     out_dir: Path | None = None,
+    institution_profile: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """BibTeX（.bib）および RIS（.ris）を原子的に書き出す。"""
     if fmt not in ("bib", "ris", "both"):
@@ -515,17 +569,19 @@ def export_bibliography(
     real_topic = _require_topic_dir(topic)
     target_dir = real_topic if out_dir is None else _require_topic_dir(out_dir)
 
-    records = _collect_export_records(real_topic, scope)
+    records = _collect_export_records(real_topic, scope, institution_profile=institution_profile)
     used_keys: set[str] = set()
     bib_entries: list[str] = []
     ris_entries: list[str] = []
 
     for rec in records:
-        ckey = build_citation_key(rec, used_keys)
+        ckey = build_citation_key(rec, used_keys, institution_profile=institution_profile)
         if fmt in ("bib", "both"):
-            bib_entries.append(format_bibtex_entry(rec, ckey))
+            bib_entries.append(
+                format_bibtex_entry(rec, ckey, institution_profile=institution_profile)
+            )
         if fmt in ("ris", "both"):
-            ris_entries.append(format_ris_entry(rec))
+            ris_entries.append(format_ris_entry(rec, institution_profile=institution_profile))
 
     written_files: dict[str, str] = {}
     if fmt in ("bib", "both"):
@@ -552,7 +608,11 @@ def export_bibliography(
 # 2. PRISMA-S（16項目）探索記録
 # ---------------------------------------------------------------------------
 
-def _format_limits_description(limits: object) -> str:
+def _format_limits_description(
+    limits: object,
+    *,
+    institution_profile: dict[str, object] | None = None,
+) -> str:
     if not isinstance(limits, dict):
         return NO_LIMITS_TEXT
     parts: list[str] = []
@@ -564,7 +624,7 @@ def _format_limits_description(limits: object) -> str:
         parts.append("OA限定（--oa-only）")
     lang = limits.get("language")
     if isinstance(lang, str) and lang.strip():
-        parts.append(f"言語: {sanitize_biblio_text(lang)}")
+        parts.append(f"言語: {redact_text_secrets(lang, institution_profile=institution_profile)}")
     return " / ".join(parts) if parts else NO_LIMITS_TEXT
 
 
@@ -625,7 +685,12 @@ def _verify_prisma_counts(counts: dict[str, object]) -> None:
         raise ValueError("PRISMA-S 件数不整合: fetch_attempted と (unique_candidates - not_fetched) が一致しない")
 
 
-def build_prisma_report(topic: Path, *, now: str | None = None) -> dict[str, object]:
+def build_prisma_report(
+    topic: Path,
+    *,
+    now: str | None = None,
+    institution_profile: dict[str, object] | None = None,
+) -> dict[str, object]:
     """正本ログ群から PRISMA-S 2021 全16項目を機械集計する。推測や手書き要約は一切混ぜない。"""
     real_topic = _require_topic_dir(topic)
     generated_at = now or datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -650,7 +715,7 @@ def build_prisma_report(topic: Path, *, now: str | None = None) -> dict[str, obj
     for q in queries:
         method = sanitize_biblio_text(q.get("method") or "WebSearch")
         by = sanitize_biblio_text(q.get("by") or "不明")
-        q_text = redact_text_secrets(q.get("query") or "")
+        q_text = redact_text_secrets(q.get("query") or "", institution_profile=institution_profile)
         hits = q.get("hits") if isinstance(q.get("hits"), list) else []
         at_val = sanitize_biblio_text(q.get("at"))
         if at_val:
@@ -672,11 +737,12 @@ def build_prisma_report(topic: Path, *, now: str | None = None) -> dict[str, obj
                 db_raw_by_id[db_id] = db_raw_by_id.get(db_id, 0) + len(hits)
 
             req_urls = [
-                _core.redact_logged_url(str(u))
+                _core.redact_logged_url(str(u), institution_profile=institution_profile)
                 for u in (q.get("request_urls") if isinstance(q.get("request_urls"), list) else [])
-                if isinstance(u, str) and not _core.is_proxy_host(u)
+                if isinstance(u, str)
+                and not _core.is_proxy_host(u, institution_profile=institution_profile)
             ]
-            lim_desc = _format_limits_description(q.get("limits"))
+            lim_desc = _format_limits_description(q.get("limits"), institution_profile=institution_profile)
             strategies.append({
                 "round": q.get("round"),
                 "database": db_id,
@@ -706,7 +772,7 @@ def build_prisma_report(topic: Path, *, now: str | None = None) -> dict[str, obj
                         host = (urllib.parse.urlsplit(h["url"]).hostname or "").lower().removeprefix("www.")
                     except ValueError:
                         host = ""
-                    if host and not _core.is_proxy_host(host):
+                    if host and not _core.is_proxy_host(host, institution_profile=institution_profile):
                         hit_hosts.add(host)
             entry_summary = {
                 "round": q.get("round"),
@@ -1010,10 +1076,15 @@ def _render_prisma_markdown(report: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_prisma_files(topic: Path, *, now: str | None = None) -> dict[str, object]:
+def write_prisma_files(
+    topic: Path,
+    *,
+    now: str | None = None,
+    institution_profile: dict[str, object] | None = None,
+) -> dict[str, object]:
     """prisma-s.json と prisma-s.md を原子的に書き出して集計辞書を返す。"""
     real_topic = _require_topic_dir(topic)
-    report = build_prisma_report(real_topic, now=now)
+    report = build_prisma_report(real_topic, now=now, institution_profile=institution_profile)
     json_path = real_topic / PRISMA_JSON_FILE
     md_path = real_topic / PRISMA_MD_FILE
     _core.atomic_write_json(json_path, report)
@@ -1032,26 +1103,10 @@ def validate_proxy_template(template: str) -> str:
     """機関プロキシ URL テンプレートが https:// かつ公開ホストでプレースホルダを持つことを検証する。"""
     if not isinstance(template, str):
         raise ValueError("プロキシテンプレートは文字列で指定する")
-    if "\x00" in template or any(ord(c) < 0x20 or ord(c) == 0x7F or ord(c) in _BIDI_CODEPOINTS for c in template):
-        raise ValueError("プロキシテンプレートに制御文字・双方向制御文字は使えない")
-    cleaned = template.strip()
-    if "{url_encoded}" not in cleaned and "{url}" not in cleaned:
+    validated = _core._validate_proxy_template_str(template, "プロキシテンプレート")
+    if not validated:
         raise ValueError("プロキシテンプレートには {url_encoded} または {url} を含める")
-
-    probe = cleaned.replace("{url_encoded}", "https%3A%2F%2Fdoi.org%2F10.1000%2Ftest").replace(
-        "{url}", "https://doi.org/10.1000/test"
-    )
-    parts = urllib.parse.urlsplit(probe)
-    if parts.scheme.lower() != "https" or not parts.hostname:
-        raise ValueError("プロキシテンプレートは https:// で始まるホスト付き URL にする")
-    if parts.username or parts.password or "@" in parts.netloc or "%" in parts.netloc:
-        raise ValueError("プロキシテンプレートに資格情報や % ホストは含められない")
-    host = _core.ascii_host(parts.hostname).lower()
-    if host in ("localhost", "localhost.localdomain") or _core.is_ip_literal(host):
-        raise ValueError("プロキシテンプレートに localhost や IP リテラルは指定できない")
-    if _core.is_pirate_host(host):
-        raise ValueError("海賊版ドメインはプロキシテンプレートに指定できない")
-    return cleaned
+    return validated
 
 
 def _fallback_source_name(seed_title: str, canonical_url: str, used: set[str]) -> str:
@@ -1084,13 +1139,84 @@ def _ensure_safe_inbox(real_topic: Path) -> Path:
     return real_inbox
 
 
-def _write_sidecar_meta(sidecar_path: Path, payload: dict[str, object], *, overwrite: bool) -> None:
-    """既存の .meta.json は既定で保持し、--overwrite-meta 明示時のみ上書きする。"""
+def _write_sidecar_meta(
+    sidecar_path: Path,
+    payload: dict[str, object],
+    *,
+    overwrite: bool,
+    expected_doi: str | None = None,
+) -> None:
+    """既存の .meta.json は既定で保持するが、別 DOI の残骸と衝突している場合または --overwrite-meta 明示時は更新する。"""
     if sidecar_path.is_symlink():
         raise ValueError(f"symlink には書き込めない: {sidecar_path.name}")
     if sidecar_path.exists() and not overwrite:
-        return
+        doi_mismatch = False
+        if expected_doi:
+            try:
+                cur_meta = json.loads(sidecar_path.read_text(encoding="utf-8"))
+                if isinstance(cur_meta, dict):
+                    cur_doi = fetch.extract_doi(str(cur_meta.get("origin") or cur_meta.get("url") or ""))
+                    if cur_doi and cur_doi != expected_doi:
+                        doi_mismatch = True
+            except (OSError, json.JSONDecodeError):
+                pass
+        if not doi_mismatch:
+            return
     _core.atomic_write_json(sidecar_path, payload)
+
+
+def _resolve_queue_route_fields(
+    doi: str | None,
+    raw_url: str | None,
+    canonical_url: str,
+    validated_tpl: str | None,
+    institution_profile: dict[str, object] | None,
+) -> tuple[str | None, str | None, bool, str | None]:
+    """プロファイルの系統制限と custom_databases の manual_only を反映してキュー経路を決定する。"""
+    plats = list(_core.resolve_platforms(doi, raw_url, institution_profile=institution_profile))
+    for p in _core.resolve_platforms(doi, canonical_url, institution_profile=institution_profile):
+        if p not in plats:
+            plats.append(p)
+    plats.sort(key=lambda p: 0 if p.manual_only else 1)
+    route_plat = plats[0] if plats else None
+
+    custom_db = (
+        _core.match_custom_database(raw_url, institution_profile)
+        or _core.match_custom_database(canonical_url, institution_profile)
+    )
+    cdb_plat = (
+        _core._BY_ID.get(str(custom_db.get("platform_family") or ""))
+        if custom_db is not None
+        else None
+    )
+    if route_plat is None and cdb_plat is not None:
+        route_plat = cdb_plat
+
+    is_custom_manual = bool(
+        custom_db is not None
+        and (custom_db.get("manual_only") or (cdb_plat is not None and cdb_plat.manual_only))
+    )
+    is_manual = is_custom_manual or bool(route_plat and route_plat.manual_only)
+
+    allowed_ids = _core.profile_platform_ids(institution_profile)
+    plat_available = (
+        allowed_ids is None
+        or route_plat is None
+        or route_plat.id in allowed_ids
+    )
+    proxy_url: str | None = None
+    if validated_tpl and not is_manual and plat_available:
+        proxy_url = _core.build_proxy_url(validated_tpl, canonical_url)
+
+    if is_manual:
+        route_type: str | None = _core.ROUTE_MANUAL
+    elif not plat_available:
+        route_type = _core.ROUTE_OA
+    elif route_plat is not None:
+        route_type = route_plat.primary_route
+    else:
+        route_type = None
+    return route_type, (route_plat.id if route_plat else None), is_manual, proxy_url
 
 
 def build_paywall_queue(
@@ -1099,260 +1225,687 @@ def build_paywall_queue(
     proxy_template: str | None = None,
     now: str | None = None,
     overwrite_meta: bool = False,
+    institution_profile: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """未保存の有料壁・取得失敗文献を抽出し、paywall-queue.json と inbox/<stem>.meta.json を生成する。"""
     real_topic = _require_topic_dir(topic)
     generated_at = now or datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    raw_tpl = proxy_template if proxy_template is not None else os.environ.get("IMOZURU_PROXY_TEMPLATE", "").strip()
+    prof_tpl = (
+        str(institution_profile.get("proxy_template") or "").strip()
+        if isinstance(institution_profile, dict)
+        else ""
+    )
+    raw_tpl = (
+        proxy_template
+        if proxy_template is not None
+        else (prof_tpl or os.environ.get("IMOZURU_PROXY_TEMPLATE", "").strip())
+    )
     validated_tpl = validate_proxy_template(raw_tpl) if raw_tpl else None
 
-    candidates = _read_topic_jsonl(real_topic, CANDIDATES_FILE)
-    queries = _read_topic_jsonl(real_topic, QUERIES_FILE)
-    corpus_rows = corpus.read_corpus_rows(real_topic)
-    url_states = corpus.resolve_url_states(real_topic)["states"]
-
-    saved_ukeys = {k for k, info in url_states.items() if info.get("state") == "saved_verified"}
-    saved_names = {str(r["name"]) for r in corpus_rows if r.get("url_state") == "saved_verified" and r.get("name")}
-    fail_reason_by_ukey: dict[str, str] = {}
-    fail_reason_by_name: dict[str, str] = {}
-    for row in corpus_rows:
-        if row.get("url_state") != "saved_verified" and row.get("reason"):
-            reason_clean = redact_text_secrets(row["reason"])
-            if row.get("url_key"):
-                fail_reason_by_ukey[str(row["url_key"])] = reason_clean
-            if row.get("name"):
-                fail_reason_by_name[str(row["name"])] = reason_clean
-
     inbox_dir = _ensure_safe_inbox(real_topic)
-    used_names: set[str] = set()
-    seen_work_keys: set[str] = set()
-    queue_items: list[dict[str, object]] = []
+    queue_path = real_topic / PAYWALL_QUEUE_FILE
 
-    for cand in candidates:
-        ckeys = _candidate_url_keys(cand)
-        raw_ename = str(cand.get("expected_source_name") or "").strip()
-        if (ckeys & saved_ukeys) or (raw_ename and raw_ename in saved_names):
-            continue
+    def _norm_canon_ukey(url_val: object) -> str:
+        s = str(url_val or "").strip()
+        if not s or s == _core.UNKNOWN_ORIGIN:
+            return ""
+        return _core.normalize_url_key(s)
 
-        last_fail = fail_reason_by_name.get(raw_ename)
-        if not last_fail:
-            for k in ckeys:
-                if k in fail_reason_by_ukey:
-                    last_fail = fail_reason_by_ukey[k]
-                    break
+    with _core.topic_lock(real_topic / f".{PAYWALL_QUEUE_FILE}.lock"):
+        if queue_path.is_symlink() or (
+            queue_path.exists() and Path(os.path.realpath(queue_path)).parent != real_topic
+        ):
+            raise _core.Reject("paywall-queue.json がリンクのため書き込みません")
 
-        is_oa = cand.get("is_oa") is True
-        if is_oa and not last_fail:
-            # 無料 OA 候補で未試行のものは先に fetch.py の直接取得対象となるため、失敗後にのみキューへ載せる。
-            continue
-
-        doi = fetch.normalize_doi(str(cand.get("doi") or "")) or None
-        canonical_url = safe_canonical_url(doi, cand.get("primary_url"))
-        if not canonical_url:
-            continue
-        # ingest.py の check_origin を確実に通る正規 URL のみを採用する。
-        canonical_url = fetch.check_origin(canonical_url)
-
-        if raw_ename and fetch.valid_source_name(raw_ename) and raw_ename not in used_names:
-            expected_name = raw_ename
-            used_names.add(expected_name)
-        else:
-            expected_name = _fallback_source_name(str(cand.get("title") or ""), canonical_url, used_names)
-
-        work_key = str(cand.get("work_key") or _core.normalize_url_key(canonical_url) or canonical_url)
-        if work_key in seen_work_keys:
-            continue
-        seen_work_keys.add(work_key)
-
-        raw_pub = sanitize_biblio_text(cand.get("published"))
-        validated_pub = ""
-        if raw_pub:
+        existing_items: list[dict[str, object]] = []
+        if queue_path.exists():
             try:
-                validated_pub = fetch.check_published(raw_pub)
-            except ValueError:
-                validated_pub = ""
-        if not validated_pub and type(cand.get("year")) is int and 1000 <= int(cand["year"]) <= 9999:  # type: ignore[arg-type]
-            validated_pub = str(cand["year"])
+                existing_data = json.loads(queue_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                raise _core.Reject("既存の paywall-queue.json が読めません") from None
+            if not isinstance(existing_data, dict) or not isinstance(existing_data.get("items"), list):
+                raise _core.Reject("既存の paywall-queue.json の構造が不正です")
+            existing_items = [dict(x) for x in existing_data["items"] if isinstance(x, dict)]
 
-        proxy_url: str | None = None
-        if validated_tpl:
-            encoded = urllib.parse.quote(canonical_url, safe="")
-            proxy_url = validated_tpl.replace("{url_encoded}", encoded).replace("{url}", canonical_url)
+        candidates = _read_topic_jsonl(real_topic, CANDIDATES_FILE)
+        queries = _read_topic_jsonl(real_topic, QUERIES_FILE)
+        corpus_rows = corpus.read_corpus_rows(real_topic)
+        url_states = corpus.resolve_url_states(real_topic)["states"]
 
-        # .meta.json には正規 DOI URL / 正規公開 URL のみを書き込み、プロキシ URL は一切入れない。
-        sidecar_payload = {
-            "name": expected_name,
-            "url": canonical_url,
-            "origin": canonical_url,
-            "published": validated_pub,
-            "short_ok": False,
-        }
-        sidecar_path = inbox_dir / f"{expected_name}.meta.json"
-        _write_sidecar_meta(sidecar_path, sidecar_payload, overwrite=overwrite_meta)
+        saved_ukeys = {k for k, info in url_states.items() if info.get("state") == "saved_verified"}
+        saved_names: set[str] = set()
+        saved_name_dois: dict[str, set[str]] = {}
+        saved_name_ukeys: dict[str, set[str]] = {}
 
-        pub_hint = cand.get("publisher_hint") or _core.publisher_hint(doi, canonical_url)
-        route_plat = _core.find_platform_by_doi(doi) or _core.find_platform_by_host(
-            urllib.parse.urlsplit(canonical_url).hostname or "")
-        queue_items.append({
-            "work_key": work_key,
-            "expected_name": expected_name,
-            "expected_files": [
-                f"inbox/{expected_name}.pdf",
-                f"inbox/{expected_name}.html",
-            ],
-            "sidecar_meta": f"inbox/{expected_name}.meta.json",
-            "title": sanitize_biblio_text(cand.get("title")),
-            "venue": sanitize_biblio_text(cand.get("venue")) or None,
-            "published": validated_pub or None,
-            "doi": doi,
-            "canonical_url": canonical_url,
-            "publisher_hint": pub_hint,
-            "route_type": route_plat.primary_route if route_plat else None,
-            "platform_id": route_plat.id if route_plat else None,
-            "manual_only": bool(route_plat and route_plat.manual_only),
-            "proxy_url": None if (route_plat and route_plat.manual_only) else proxy_url,
-            "last_fail_reason": last_fail,
-            "status": "pending",
-        })
+        def _doi_from_key_or_url(val: object) -> str | None:
+            if not isinstance(val, str) or val in ("", _core.UNKNOWN_ORIGIN):
+                return None
+            if val.lower().startswith("doi:"):
+                return fetch.normalize_doi(val[4:]) or None
+            return fetch.extract_doi(val) or None
 
-    # queries.jsonl に載っていて fetch-log で失敗した DOI 文献（candidates.jsonl 未経由分）も補完する。
-    for q in queries:
-        for h in q.get("hits") if isinstance(q.get("hits"), list) else []:
-            if not isinstance(h, dict) or not isinstance(h.get("url"), str):
+        for row in corpus_rows:
+            if row.get("url_state") == "saved_verified":
+                r_dois: set[str] = set()
+                r_ukeys: set[str] = set()
+                for kf in ("url", "origin", "url_key", "origin_key"):
+                    kv = row.get(kf)
+                    d_ex = _doi_from_key_or_url(kv)
+                    if d_ex:
+                        r_dois.add(d_ex)
+                for kf in ("url_key", "origin_key"):
+                    kv = row.get(kf)
+                    if isinstance(kv, str) and kv not in ("", _core.UNKNOWN_ORIGIN):
+                        r_ukeys.add(kv)
+                if row.get("name"):
+                    nm = str(row["name"])
+                    saved_names.add(nm)
+                    if r_dois:
+                        saved_name_dois.setdefault(nm, set()).update(r_dois)
+                    if r_ukeys:
+                        saved_name_ukeys.setdefault(nm, set()).update(r_ukeys)
+                if isinstance(row.get("origin_key"), str) and row["origin_key"] not in ("", _core.UNKNOWN_ORIGIN):
+                    saved_ukeys.add(row["origin_key"])
+        saved_dois = {d for k in saved_ukeys for d in [_doi_from_key_or_url(k)] if d}
+
+        def _is_saved_by_name(ename_val: str, doi_val: str | None) -> bool:
+            if not ename_val or ename_val not in saved_names:
+                return False
+            if doi_val:
+                name_dois = saved_name_dois.get(ename_val)
+                if name_dois:
+                    return doi_val in name_dois
+                name_ukeys = saved_name_ukeys.get(ename_val)
+                if name_ukeys:
+                    return _core.doi_key(doi_val) in name_ukeys
+            return True
+
+        fail_reason_by_ukey: dict[str, str] = {}
+        fail_reason_by_name: dict[str, str] = {}
+        for row in corpus_rows:
+            if row.get("url_state") != "saved_verified" and row.get("reason"):
+                reason_clean = redact_text_secrets(row["reason"], institution_profile=institution_profile)
+                if row.get("url_key"):
+                    fail_reason_by_ukey[str(row["url_key"])] = reason_clean
+                if row.get("name"):
+                    fail_reason_by_name[str(row["name"])] = reason_clean
+
+        manual_records: list[tuple[set[str], str | None, str | None]] = []
+        reserved_owners: dict[str, tuple[set[str], str | None, str | None]] = {}
+
+        def _is_same_work(
+            owner_wks: set[str],
+            owner_doi: str | None,
+            owner_ukey: str | None,
+            wk: str,
+            doi_val: str | None,
+            ukey_val: str | None,
+        ) -> bool:
+            # 双方に DOI がある場合は DOI の一致を最優先とし、異なる DOI 文献同士が work_key 等で誤一致するのを拒否する。
+            if doi_val and owner_doi:
+                return doi_val == owner_doi
+            if doi_val and owner_doi is None:
+                if owner_wks and all(ow.startswith("doi:") for ow in owner_wks):
+                    return _core.doi_key(doi_val) in owner_wks
+            if owner_doi and doi_val is None:
+                if wk.startswith("doi:"):
+                    return wk == _core.doi_key(owner_doi)
+            return bool(
+                (wk and wk in owner_wks)
+                or (ukey_val and owner_ukey and ukey_val == owner_ukey)
+            )
+
+        for ex in existing_items:
+            ex_doi = fetch.normalize_doi(str(ex.get("doi") or "")) or None
+            ex_raw_wk = str(ex.get("work_key") or "").strip()
+            ex_san_wk = (
+                _core.sanitize_work_key(ex_raw_wk, ex_doi, institution_profile=institution_profile)
+                if ex_raw_wk
+                else ""
+            )
+            ex_safe_canon = safe_canonical_url(
+                ex_doi, ex.get("canonical_url"), institution_profile=institution_profile
+            )
+            ex_uk = _norm_canon_ukey(ex_safe_canon)
+            ex_manual = bool(ex.get("manual_only")) or ex.get("route_type") == _core.ROUTE_MANUAL
+            ex_wks = {k for k in (ex_raw_wk, ex_san_wk) if k}
+            if ex_doi:
+                ex_wks.add(_core.doi_key(ex_doi))
+            if ex_manual:
+                manual_records.append((ex_wks, ex_doi, ex_uk))
+            if str(ex.get("status") or "").strip() == "saved":
                 continue
-            uk = _core.normalize_url_key(h["url"])
-            if not uk or uk in saved_ukeys or uk not in fail_reason_by_ukey:
+            ex_ename = str(ex.get("expected_name") or "").strip()
+            ex_is_saved = (
+                _is_saved_by_name(ex_ename, ex_doi)
+                or (ex_uk and ex_uk in saved_ukeys)
+                or (ex_doi and (ex_doi in saved_dois or _core.doi_key(ex_doi) in saved_ukeys))
+            )
+            if not ex_is_saved and ex_ename and fetch.valid_source_name(ex_ename) and ex_ename not in reserved_owners:
+                reserved_owners[ex_ename] = (ex_wks, ex_doi, ex_uk)
+
+        used_names: set[str] = set(saved_names)
+
+        def _can_use_reserved(name: str, wk: str, doi_val: str | None, ukey_val: str | None) -> bool:
+            if name in used_names:
+                return False
+            owner = reserved_owners.get(name)
+            if owner is None:
+                return True
+            owner_wks, owner_doi, owner_ukey = owner
+            return _is_same_work(owner_wks, owner_doi, owner_ukey, wk, doi_val, ukey_val)
+
+        def _alloc_source_name(
+            preferred: str, seed_title: str, canon_url: str, wk: str, doi_val: str | None, ukey_val: str | None
+        ) -> str:
+            if preferred and fetch.valid_source_name(preferred) and _can_use_reserved(preferred, wk, doi_val, ukey_val):
+                used_names.add(preferred)
+                return preferred
+            blocked = used_names | {
+                rname for rname in reserved_owners if not _can_use_reserved(rname, wk, doi_val, ukey_val)
+            }
+            chosen = _fallback_source_name(seed_title, canon_url, blocked)
+            used_names.add(chosen)
+            return chosen
+
+        seen_works: list[tuple[str, str | None, str | None]] = []
+        seen_work_keys: set[str] = set()
+        seen_dois: set[str] = set()
+        seen_ukeys: set[str] = set()
+        queue_items: list[dict[str, object]] = []
+
+        for cand in candidates:
+            ckeys = _candidate_url_keys(cand)
+            raw_ename = str(cand.get("expected_source_name") or "").strip()
+            cand_doi = fetch.normalize_doi(str(cand.get("doi") or "")) or None
+            if (ckeys & saved_ukeys) or _is_saved_by_name(raw_ename, cand_doi):
                 continue
-            doi = fetch.extract_doi(h["url"])
-            canonical_url = safe_canonical_url(doi, h["url"])
+
+            last_fail = fail_reason_by_name.get(raw_ename)
+            if not last_fail:
+                for k in ckeys:
+                    if k in fail_reason_by_ukey:
+                        last_fail = fail_reason_by_ukey[k]
+                        break
+
+            is_oa = cand.get("is_oa") is True
+            if is_oa and not last_fail:
+                # 無料 OA 候補で未試行のものは先に fetch.py の直接取得対象となるため、失敗後にのみキューへ載せる。
+                continue
+
+            doi = cand_doi
+            canonical_url = safe_canonical_url(
+                doi, cand.get("primary_url"), institution_profile=institution_profile
+            )
             if not canonical_url:
                 continue
-            wk = _core.doi_key(doi) if doi else uk
-            if wk in seen_work_keys:
-                continue
+            # ingest.py の check_origin を確実に通る正規 URL のみを採用する。
             canonical_url = fetch.check_origin(canonical_url)
-            seen_work_keys.add(wk)
-            title = sanitize_biblio_text(h.get("title"))
-            expected_name = _fallback_source_name(title, canonical_url, used_names)
 
-            proxy_url = None
-            if validated_tpl:
-                encoded = urllib.parse.quote(canonical_url, safe="")
-                proxy_url = validated_tpl.replace("{url_encoded}", encoded).replace("{url}", canonical_url)
+            work_key = _core.sanitize_work_key(
+                cand.get("work_key") or _core.normalize_url_key(canonical_url) or canonical_url,
+                doi,
+                institution_profile=institution_profile,
+            )
+            canon_ukey = _norm_canon_ukey(canonical_url)
+            if any(
+                _is_same_work({swk} if swk else set(), sdoi, sukey, work_key, doi, canon_ukey)
+                for swk, sdoi, sukey in seen_works
+            ):
+                continue
+            if work_key in seen_work_keys:
+                work_key = _core.doi_key(doi) if doi else f"{work_key}#{len(seen_works) + 1}"
+            seen_works.append((work_key, doi, canon_ukey))
+            seen_work_keys.add(work_key)
+            expected_name = _alloc_source_name(
+                raw_ename, str(cand.get("title") or ""), canonical_url, work_key, doi, canon_ukey
+            )
 
+            raw_pub = sanitize_biblio_text(cand.get("published"))
+            validated_pub = ""
+            if raw_pub:
+                try:
+                    validated_pub = fetch.check_published(raw_pub)
+                except ValueError:
+                    validated_pub = ""
+            if not validated_pub and type(cand.get("year")) is int and 1000 <= int(cand["year"]) <= 9999:  # type: ignore[arg-type]
+                validated_pub = str(cand["year"])
+
+            # .meta.json には正規 DOI URL / 正規公開 URL のみを書き込み、プロキシ URL は一切入れない。
             sidecar_payload = {
                 "name": expected_name,
                 "url": canonical_url,
                 "origin": canonical_url,
-                "published": "",
+                "published": validated_pub,
                 "short_ok": False,
             }
-            _write_sidecar_meta(inbox_dir / f"{expected_name}.meta.json", sidecar_payload, overwrite=overwrite_meta)
+            sidecar_path = inbox_dir / f"{expected_name}.meta.json"
+            _write_sidecar_meta(sidecar_path, sidecar_payload, overwrite=overwrite_meta, expected_doi=doi)
+
+            raw_prim = str(cand.get("primary_url") or "") or None
+            raw_hint = cand.get("publisher_hint")
+            if isinstance(raw_hint, str) and raw_hint and (
+                _core.is_proxy_host(raw_hint, institution_profile=institution_profile)
+                or _core.redact_private_hosts_in_text(raw_hint, institution_profile=institution_profile) != raw_hint
+            ):
+                pub_hint = _core.publisher_hint(doi, canonical_url)
+            else:
+                pub_hint = raw_hint or _core.publisher_hint(doi, canonical_url)
+            route_type, plat_id, is_manual, proxy_url = _resolve_queue_route_fields(
+                doi, raw_prim, canonical_url, validated_tpl, institution_profile
+            )
+            if any(
+                _is_same_work(mwks, mdoi, muk, work_key, doi, canon_ukey)
+                for mwks, mdoi, muk in manual_records
+            ):
+                is_manual = True
+                route_type = _core.ROUTE_MANUAL
+                proxy_url = None
+            if doi:
+                seen_dois.add(doi)
+            if canon_ukey:
+                seen_ukeys.add(canon_ukey)
+
             queue_items.append({
-                "work_key": wk,
+                "work_key": work_key,
                 "expected_name": expected_name,
                 "expected_files": [
                     f"inbox/{expected_name}.pdf",
                     f"inbox/{expected_name}.html",
                 ],
                 "sidecar_meta": f"inbox/{expected_name}.meta.json",
-                "title": title,
-                "venue": None,
-                "published": None,
+                "title": redact_text_secrets(cand.get("title"), institution_profile=institution_profile),
+                "venue": redact_text_secrets(cand.get("venue"), institution_profile=institution_profile) or None,
+                "published": validated_pub or None,
                 "doi": doi,
                 "canonical_url": canonical_url,
-                "publisher_hint": _core.publisher_hint(doi, canonical_url),
-                "route_type": (_core.find_platform_by_doi(doi).primary_route
-                               if _core.find_platform_by_doi(doi) else None),
-                "platform_id": (_core.find_platform_by_doi(doi).id
-                                if _core.find_platform_by_doi(doi) else None),
-                "manual_only": bool(_core.find_platform_by_doi(doi)
-                                    and _core.find_platform_by_doi(doi).manual_only),
-                "proxy_url": proxy_url,
-                "last_fail_reason": fail_reason_by_ukey[uk],
+                "publisher_hint": pub_hint,
+                "route_type": route_type,
+                "platform_id": plat_id,
+                "manual_only": is_manual,
+                "proxy_url": None if is_manual else proxy_url,
+                "last_fail_reason": last_fail,
                 "status": "pending",
             })
 
-    payload: dict[str, object] = {
-        "schema_version": SCHEMA_VERSION,
-        "generated_at": generated_at,
-        "inbox_dir": INBOX_DIR_NAME,
-        "ingest_command": (
-            f"{_core.python_command()} skills/imozuru/scripts/ingest.py {topic}/sources "
-            f"--inbox {topic}/inbox --move-processed"
-        ),
-        "items": queue_items,
-    }
-    queue_path = real_topic / PAYWALL_QUEUE_FILE
-    _core.atomic_write_json(queue_path, payload)
+        # queries.jsonl に載っていて fetch-log で失敗した DOI 文献（candidates.jsonl 未経由分）も補完する。
+        for q in queries:
+            for h in q.get("hits") if isinstance(q.get("hits"), list) else []:
+                if not isinstance(h, dict) or not isinstance(h.get("url"), str):
+                    continue
+                uk = _core.normalize_url_key(h["url"])
+                if not uk or uk in saved_ukeys or uk not in fail_reason_by_ukey:
+                    continue
+                doi = fetch.extract_doi(h["url"])
+                canonical_url = safe_canonical_url(
+                    doi, h["url"], institution_profile=institution_profile
+                )
+                if not canonical_url:
+                    continue
+                wk = _core.sanitize_work_key(
+                    _core.doi_key(doi) if doi else uk,
+                    doi,
+                    institution_profile=institution_profile,
+                )
+                canonical_url = fetch.check_origin(canonical_url)
+                canon_ukey = _norm_canon_ukey(canonical_url)
+                if any(
+                    _is_same_work({swk} if swk else set(), sdoi, sukey, wk, doi, canon_ukey)
+                    for swk, sdoi, sukey in seen_works
+                ):
+                    continue
+                if wk in seen_work_keys:
+                    wk = _core.doi_key(doi) if doi else f"{wk}#{len(seen_works) + 1}"
+                seen_works.append((wk, doi, canon_ukey))
+                seen_work_keys.add(wk)
+                title = redact_text_secrets(h.get("title"), institution_profile=institution_profile)
+                expected_name = _alloc_source_name("", title, canonical_url, wk, doi, canon_ukey)
+
+                sidecar_payload = {
+                    "name": expected_name,
+                    "url": canonical_url,
+                    "origin": canonical_url,
+                    "published": "",
+                    "short_ok": False,
+                }
+                _write_sidecar_meta(
+                    inbox_dir / f"{expected_name}.meta.json",
+                    sidecar_payload,
+                    overwrite=overwrite_meta,
+                    expected_doi=doi,
+                )
+                route_type, plat_id, is_manual, proxy_url = _resolve_queue_route_fields(
+                    doi, h["url"], canonical_url, validated_tpl, institution_profile
+                )
+                if any(
+                    _is_same_work(mwks, mdoi, muk, wk, doi, canon_ukey)
+                    for mwks, mdoi, muk in manual_records
+                ):
+                    is_manual = True
+                    route_type = _core.ROUTE_MANUAL
+                    proxy_url = None
+                if doi:
+                    seen_dois.add(doi)
+                if canon_ukey:
+                    seen_ukeys.add(canon_ukey)
+
+                queue_items.append({
+                    "work_key": wk,
+                    "expected_name": expected_name,
+                    "expected_files": [
+                        f"inbox/{expected_name}.pdf",
+                        f"inbox/{expected_name}.html",
+                    ],
+                    "sidecar_meta": f"inbox/{expected_name}.meta.json",
+                    "title": title,
+                    "venue": None,
+                    "published": None,
+                    "doi": doi,
+                    "canonical_url": canonical_url,
+                    "publisher_hint": _core.publisher_hint(doi, canonical_url),
+                    "route_type": route_type,
+                    "platform_id": plat_id,
+                    "manual_only": is_manual,
+                    "proxy_url": None if is_manual else proxy_url,
+                    "last_fail_reason": fail_reason_by_ukey[uk],
+                    "status": "pending",
+                })
+
+        # 既存の paywall-queue.json にあり、今回の candidates/queries に現れない未解決項目（route --write-queue 等）を引き継ぐ。
+        for ex in existing_items:
+            if str(ex.get("status") or "").strip() == "saved":
+                continue
+            ex_doi = fetch.normalize_doi(str(ex.get("doi") or "")) or None
+            ex_ename = str(ex.get("expected_name") or "").strip()
+            ex_safe_canon = safe_canonical_url(
+                ex_doi, ex.get("canonical_url"), institution_profile=institution_profile
+            ) or _core.UNKNOWN_ORIGIN
+            ex_safe_canon = fetch.check_origin(ex_safe_canon)
+            ex_ukey = _norm_canon_ukey(ex_safe_canon)
+            ex_raw_wk = str(ex.get("work_key") or "").strip()
+            ex_wk = _core.sanitize_work_key(
+                ex_raw_wk or ex_ukey or ex_safe_canon,
+                ex_doi,
+                institution_profile=institution_profile,
+            )
+
+            is_saved = (
+                _is_saved_by_name(ex_ename, ex_doi)
+                or (ex_ukey and ex_ukey in saved_ukeys)
+                or (ex_doi and (ex_doi in saved_dois or _core.doi_key(ex_doi) in saved_ukeys))
+            )
+            if is_saved:
+                continue
+            ex_wk_set = {k for k in (ex_raw_wk, ex_wk) if k}
+            if any(
+                _is_same_work(ex_wk_set, ex_doi, ex_ukey, swk, sdoi, sukey)
+                for swk, sdoi, sukey in seen_works
+            ):
+                continue
+
+            carried_name = _alloc_source_name(
+                ex_ename,
+                str(ex.get("title") or ""),
+                ex_safe_canon,
+                ex_wk or ex_raw_wk,
+                ex_doi,
+                ex_ukey,
+            )
+
+            carried = dict(ex)
+            final_ex_wk = ex_wk or (
+                _core.doi_key(ex_doi) if ex_doi else f"url:{carried_name}"
+            )
+            if final_ex_wk in seen_work_keys:
+                final_ex_wk = _core.doi_key(ex_doi) if ex_doi and _core.doi_key(ex_doi) not in seen_work_keys else f"{final_ex_wk}#{len(seen_works) + 1}"
+            seen_works.append((final_ex_wk, ex_doi, ex_ukey))
+            seen_work_keys.add(final_ex_wk)
+            carried["work_key"] = final_ex_wk
+            carried["expected_name"] = carried_name
+            carried["expected_files"] = [
+                f"inbox/{carried_name}.pdf",
+                f"inbox/{carried_name}.html",
+            ]
+            carried["sidecar_meta"] = f"inbox/{carried_name}.meta.json"
+            carried["canonical_url"] = ex_safe_canon
+            carried["doi"] = ex_doi
+            if carried.get("title") is not None:
+                carried["title"] = redact_text_secrets(
+                    carried.get("title"), institution_profile=institution_profile
+                )
+            if carried.get("venue") is not None:
+                carried["venue"] = (
+                    redact_text_secrets(
+                        carried.get("venue"), institution_profile=institution_profile
+                    )
+                    or None
+                )
+            if carried.get("last_fail_reason") is not None:
+                carried["last_fail_reason"] = (
+                    redact_text_secrets(
+                        carried.get("last_fail_reason"), institution_profile=institution_profile
+                    )
+                    or None
+                )
+            raw_hint = carried.get("publisher_hint")
+            if isinstance(raw_hint, str) and raw_hint and (
+                _core.is_proxy_host(raw_hint, institution_profile=institution_profile)
+                or _core.redact_private_hosts_in_text(raw_hint, institution_profile=institution_profile) != raw_hint
+            ):
+                carried["publisher_hint"] = _core.publisher_hint(ex_doi, ex_safe_canon)
+
+            is_carried_manual = (
+                bool(carried.get("manual_only"))
+                or carried.get("route_type") == _core.ROUTE_MANUAL
+            )
+            if is_carried_manual:
+                carried["manual_only"] = True
+                carried["proxy_url"] = None
+                carried["route_type"] = _core.ROUTE_MANUAL
+            else:
+                raw_px = carried.get("proxy_url")
+                if isinstance(raw_px, str) and raw_px and _core.is_pirate_host(raw_px):
+                    carried["proxy_url"] = None
+
+            if not carried.get("status"):
+                carried["status"] = "pending"
+
+            sidecar_path = inbox_dir / f"{carried_name}.meta.json"
+            _write_sidecar_meta(
+                sidecar_path,
+                {
+                    "name": carried_name,
+                    "url": ex_safe_canon,
+                    "origin": ex_safe_canon,
+                    "published": sanitize_biblio_text(carried.get("published")) or "",
+                    "short_ok": False,
+                },
+                overwrite=overwrite_meta,
+                expected_doi=ex_doi,
+            )
+
+            seen_work_keys.add(str(carried["work_key"]))
+            if ex_doi:
+                seen_dois.add(ex_doi)
+            if ex_ukey:
+                seen_ukeys.add(ex_ukey)
+            queue_items.append(carried)
+
+        payload: dict[str, object] = {
+            "schema_version": SCHEMA_VERSION,
+            "generated_at": generated_at,
+            "inbox_dir": INBOX_DIR_NAME,
+            "ingest_command": (
+                f"{_core.python_command()} skills/imozuru/scripts/ingest.py {topic}/sources "
+                f"--inbox {topic}/inbox --move-processed"
+            ),
+            "items": queue_items,
+        }
+        _core.atomic_write_json(queue_path, payload)
     return payload
 
 
 
-def write_route_queue_item(topic_dir: str, plan: dict[str, object],
-                           now: str | None = None) -> dict[str, object]:
+def write_route_queue_item(
+    topic_dir: str,
+    plan: dict[str, object],
+    now: str | None = None,
+    institution_profile: dict[str, object] | None = None,
+) -> dict[str, object]:
     """route 計画の queue_item を paywall-queue.json へ冪等に追記し、meta 雛形を作る。"""
-    item = plan.get("queue_item")
-    if not isinstance(item, dict):
+    raw_item = plan.get("queue_item")
+    if not isinstance(raw_item, dict):
         raise _core.Reject("キューには入れていません。入れる対象がありません（DOI か URL が必要です。manual-only でも DOI/URL があれば手動 inbox 用に入ります）")
+    item = dict(raw_item)
     topic = Path(topic_dir)
     if topic.is_symlink() or not topic.is_dir():
         raise _core.Reject("--topic-dir は実在する通常のフォルダを指定してください")
     real_topic = topic.resolve()
     queue_path = real_topic / PAYWALL_QUEUE_FILE
-    if queue_path.is_symlink():
+    if queue_path.is_symlink() or (
+        queue_path.exists() and Path(os.path.realpath(queue_path)).parent != real_topic
+    ):
         raise _core.Reject("paywall-queue.json がリンクのため書き込みません")
-    if queue_path.exists():
-        try:
-            data = json.loads(queue_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            raise _core.Reject("既存の paywall-queue.json が読めません") from None
-        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-            raise _core.Reject("既存の paywall-queue.json の構造が不正です")
-    else:
-        data = {
-            "schema_version": SCHEMA_VERSION,
-            "generated_at": now or datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "inbox_dir": INBOX_DIR_NAME,
-            "ingest_command": (
-                f"{_core.python_command()} skills/imozuru/scripts/ingest.py {topic_dir}/sources "
-                f"--inbox {topic_dir}/inbox --move-processed"
-            ),
-            "items": [],
-        }
-    items = [x for x in data["items"] if isinstance(x, dict)]
-    already = any(x.get("work_key") == item["work_key"]
-                  or x.get("expected_name") == item["expected_name"] for x in items)
-    if not already:
-        items.append(item)
-        data["items"] = items
-        _core.atomic_write_json(queue_path, data)
     inbox = real_topic / INBOX_DIR_NAME
     if inbox.is_symlink():
         raise _core.Reject("inbox がリンクのため書き込みません")
     inbox.mkdir(exist_ok=True)
-    meta_path = inbox / f"{item['expected_name']}.meta.json"
-    meta_created = False
-    if not meta_path.exists() and not meta_path.is_symlink():
-        _core.atomic_write_json(meta_path, {
-            "name": item["expected_name"],
-            "url": item["canonical_url"],
-            "origin": item["canonical_url"],
-            "published": "",
-            "short_ok": False,
-        })
-        meta_created = True
+    real_inbox = Path(os.path.realpath(inbox))
+    if real_inbox.parent != real_topic:
+        raise _core.Reject("inbox が topic_dir の外を指しています")
+
+    # 公開成果物（.meta.json / canonical_url）にプロキシ URL・機関固有ホスト・秘密クエリを残さない。
+    item_doi = fetch.normalize_doi(str(item.get("doi") or "")) or None
+    raw_canon = str(item.get("canonical_url") or "").strip()
+    if item_doi:
+        safe_canon = f"https://doi.org/{item_doi}"
+    elif (
+        not raw_canon
+        or raw_canon == _core.UNKNOWN_ORIGIN
+        or _core.is_proxy_host(raw_canon, institution_profile=institution_profile)
+    ):
+        safe_canon = _core.UNKNOWN_ORIGIN
+    else:
+        safe_canon = _core.redact_logged_url(raw_canon, institution_profile=institution_profile)
+    item["canonical_url"] = safe_canon
+    if item.get("manual_only"):
+        item["proxy_url"] = None
+
+    def _validate_queue_name(raw_name: object) -> str:
+        ename = str(raw_name or "").strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,79}", ename) or not fetch.valid_source_name(ename):
+            raise _core.Reject("キュー項目の保存名（expected_name）が不正です")
+        return ename
+
+    with _core.topic_lock(real_topic / f".{PAYWALL_QUEUE_FILE}.lock"):
+        if queue_path.is_symlink() or (
+            queue_path.exists() and Path(os.path.realpath(queue_path)).parent != real_topic
+        ):
+            raise _core.Reject("paywall-queue.json がリンクのため書き込みません")
+        if queue_path.exists():
+            try:
+                data = json.loads(queue_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                raise _core.Reject("既存の paywall-queue.json が読めません") from None
+            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                raise _core.Reject("既存の paywall-queue.json の構造が不正です")
+        else:
+            data = {
+                "schema_version": SCHEMA_VERSION,
+                "generated_at": now or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "inbox_dir": INBOX_DIR_NAME,
+                "ingest_command": (
+                    f"{_core.python_command()} skills/imozuru/scripts/ingest.py {topic_dir}/sources "
+                    f"--inbox {topic_dir}/inbox --move-processed"
+                ),
+                "items": [],
+            }
+
+        items = [dict(x) for x in data["items"] if isinstance(x, dict)]
+
+        def _matches_existing_route_item(existing: dict[str, object]) -> bool:
+            ex_doi = fetch.normalize_doi(str(existing.get("doi") or "")) or None
+            if item_doi and ex_doi:
+                return item_doi == ex_doi
+            if item_doi and ex_doi is None:
+                ex_wk = str(existing.get("work_key") or "")
+                return ex_wk == _core.doi_key(item_doi)
+            if ex_doi and item_doi is None:
+                return str(item.get("work_key") or "") == _core.doi_key(ex_doi)
+            return existing.get("work_key") == item["work_key"]
+
+        matched_idx = next(
+            (idx for idx, x in enumerate(items) if _matches_existing_route_item(x)),
+            None,
+        )
+        already = matched_idx is not None
+        upgraded = False
+        if matched_idx is None:
+            used_names = {str(x.get("expected_name") or "") for x in items}
+            ename = _validate_queue_name(item.get("expected_name") or "route-item")
+            if ename in used_names:
+                digest6 = hashlib.sha256(str(item["work_key"]).encode("utf-8")).hexdigest()[:6]
+                base_name = ename[:72].strip("-") or "route-item"
+                cand_name = f"{base_name}-{digest6}"
+                seq = 2
+                while cand_name in used_names:
+                    cand_name = f"{base_name[:68].strip('-') or 'route-item'}-{digest6}-{seq}"
+                    seq += 1
+                ename = _validate_queue_name(cand_name)
+                item["expected_name"] = ename
+                item["expected_files"] = [f"inbox/{ename}.pdf", f"inbox/{ename}.html"]
+                item["sidecar_meta"] = f"inbox/{ename}.meta.json"
+            result_item = item
+        else:
+            matched_item = items[matched_idx]
+            existing_name = _validate_queue_name(matched_item.get("expected_name") or item.get("expected_name"))
+            item["expected_name"] = existing_name
+            item["expected_files"] = [f"inbox/{existing_name}.pdf", f"inbox/{existing_name}.html"]
+            item["sidecar_meta"] = f"inbox/{existing_name}.meta.json"
+            if item.get("manual_only") and (
+                not matched_item.get("manual_only")
+                or matched_item.get("proxy_url") is not None
+                or matched_item.get("route_type") != _core.ROUTE_MANUAL
+            ):
+                matched_item["manual_only"] = True
+                matched_item["proxy_url"] = None
+                matched_item["route_type"] = _core.ROUTE_MANUAL
+                upgraded = True
+            result_item = dict(matched_item)
+
+        meta_path = real_inbox / f"{result_item['expected_name']}.meta.json"
+        if meta_path.is_symlink() or Path(os.path.realpath(meta_path)).parent != real_inbox:
+            raise _core.Reject("meta ファイルがリンクまたは inbox 外のため書き込みません")
+
+        if not already:
+            items.append(item)
+            data["items"] = items
+            _core.atomic_write_json(queue_path, data)
+        elif upgraded:
+            data["items"] = items
+            _core.atomic_write_json(queue_path, data)
+
+        meta_created = False
+        if not meta_path.exists():
+            _core.atomic_write_json(meta_path, {
+                "name": result_item["expected_name"],
+                "url": safe_canon,
+                "origin": safe_canon,
+                "published": "",
+                "short_ok": False,
+            })
+            meta_created = True
     return {
         "queue_path": str(queue_path),
         "queue_note": ("manual-only のため自動取得はしません。キュー項目は手動 inbox 用です。"
-                       if item.get("manual_only") else
+                       if result_item.get("manual_only") else
                        "キュー項目を追加しました。" if not already else "既にキューにあります。"),
         "added": not already,
         "already_queued": already,
         "meta_path": str(meta_path),
         "meta_created": meta_created,
-        "item": item,
+        "item": result_item,
     }
 
 
@@ -1392,11 +1945,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--scope", choices=("saved", "candidates"), default="candidates",
                        help="出力範囲（saved: 検証済み保存分のみ / candidates: 全候補）")
     p_exp.add_argument("--out-dir", type=Path, default=None, help="書き出し先フォルダ（既定: topic_dir）")
+    p_exp.add_argument("--institution-profile", help="機関プロファイル JSON")
+    p_exp.add_argument("--institution", help="機関プロファイル id")
     p_exp.add_argument("--json", action="store_true", help="結果を JSON で標準出力へ出す")
 
     p_pri = sub.add_parser("prisma", help="PRISMA-S 16項目準拠の探索記録を生成する", allow_abbrev=False)
     p_pri.add_argument("topic", type=Path, help="対象の topic_dir")
     p_pri.add_argument("--now", type=_iso_timestamp, default=None, help="生成時刻の固定（ISO 8601）")
+    p_pri.add_argument("--institution-profile", help="機関プロファイル JSON")
+    p_pri.add_argument("--institution", help="機関プロファイル id")
     p_pri.add_argument("--json", action="store_true", help="prisma-s.json の内容を標準出力へ出す")
 
     p_que = sub.add_parser("queue", help="未保存文献のペイウォールキューと .meta.json 雛形を作る", allow_abbrev=False)
@@ -1406,6 +1963,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_que.add_argument("--overwrite-meta", action="store_true",
                        help="既存の inbox/<stem>.meta.json を上書きする（既定は保持）")
     p_que.add_argument("--now", type=_iso_timestamp, default=None, help="生成時刻の固定（ISO 8601）")
+    p_que.add_argument("--institution-profile", help="機関プロファイル JSON")
+    p_que.add_argument("--institution", help="機関プロファイル id")
     p_que.add_argument("--json", action="store_true", help="paywall-queue.json の内容を標準出力へ出す")
 
     p_route = sub.add_parser("route", help="DOI/URL/題名/DB から取得ルート計画 JSON を作る（通信しない）",
@@ -1431,16 +1990,18 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     if args.command == "route":
         try:
+            inst_prof = _core.load_institution_profile(args.institution_profile, args.institution)
             plan = _core.build_route_plan(
                 doi=args.doi, url=args.url, title=args.title, db=args.db,
                 oa_urls=args.oa_url, topic_dir=args.topic_dir, name=args.name,
                 now=args.now,
-                institution_profile=_core.load_institution_profile(
-                    args.institution_profile, args.institution))
+                institution_profile=inst_prof)
             if args.write_queue:
                 if not args.topic_dir:
                     raise _core.Reject("--write-queue には --topic-dir が必要です")
-                result = write_route_queue_item(args.topic_dir, plan, now=args.now)
+                result = write_route_queue_item(
+                    args.topic_dir, plan, now=args.now, institution_profile=inst_prof
+                )
                 print(json.dumps({"schema_version": SCHEMA_VERSION, "tool": "biblio.py route",
                                   "route_type": plan["route_type"], **result},
                                  ensure_ascii=False, indent=2))
@@ -1454,7 +2015,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "export":
             out_dir = args.out_dir.expanduser() if args.out_dir is not None else None
-            res = export_bibliography(args.topic.expanduser(), fmt=args.fmt, scope=args.scope, out_dir=out_dir)
+            inst_prof = _core.load_institution_profile(args.institution_profile, args.institution)
+            res = export_bibliography(
+                args.topic.expanduser(), fmt=args.fmt, scope=args.scope, out_dir=out_dir,
+                institution_profile=inst_prof,
+            )
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
@@ -1463,7 +2028,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "prisma":
-            res = write_prisma_files(args.topic.expanduser(), now=args.now)
+            inst_prof = _core.load_institution_profile(args.institution_profile, args.institution)
+            res = write_prisma_files(
+                args.topic.expanduser(), now=args.now, institution_profile=inst_prof
+            )
             if args.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
@@ -1475,11 +2043,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return 0
 
+        inst_prof = _core.load_institution_profile(args.institution_profile, args.institution)
         res = build_paywall_queue(
             args.topic.expanduser(),
             proxy_template=args.proxy_template,
             now=args.now,
             overwrite_meta=args.overwrite_meta,
+            institution_profile=inst_prof,
         )
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -1493,5 +2063,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _core.ensure_utf8_stdio()
     sys.exit(main())

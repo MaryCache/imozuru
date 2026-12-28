@@ -161,7 +161,7 @@
   },
   {
    "title": "America: History and Life",
-   "subtitle": "北米歴史・地域研究文献索引 (同時アクセス数 : 3)",
+   "subtitle": "北米歴史・地域研究文献索引",
    "platform": "EBSCOhost",
    "route_hint": "institutional_browser",
    "material_types": [
@@ -478,7 +478,7 @@
   },
   {
    "title": "Art Abstracts (H.W. Wilson)",
-   "subtitle": "美術・芸術関係文献索引 (同時アクセス数 : 1)",
+   "subtitle": "美術・芸術関係文献索引",
    "platform": "EBSCOhost",
    "route_hint": "institutional_browser",
    "material_types": [
@@ -561,7 +561,7 @@
   },
   {
    "title": "朝日新聞クロスサーチ",
-   "subtitle": "朝日新聞 1879- (同時アクセス数 : 14)",
+   "subtitle": "朝日新聞 1879-",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -813,7 +813,7 @@
   },
   {
    "title": "Bloomberg Professional",
-   "subtitle": "金融、株式データ (同時アクセス数 : 1)",
+   "subtitle": "金融、株式データ",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -1245,8 +1245,8 @@
    "mapping_confidence": "high"
   },
   {
-   "title": "Capital IQ Pro (図書館共通アカウント)",
-   "subtitle": "企業財務情報、金融、債権、マクロ統計など (同時アクセス数 : 40)",
+   "title": "Capital IQ Pro",
+   "subtitle": "企業財務情報、金融、債権、マクロ統計など",
    "platform": "S&P Capital IQ Pro",
    "route_hint": "non_article",
    "material_types": [
@@ -1306,7 +1306,7 @@
   },
   {
    "title": "CEIC Data",
-   "subtitle": "世界各国のマクロ経済データ (同時アクセス数 : 1)",
+   "subtitle": "世界各国のマクロ経済データ",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -1414,7 +1414,7 @@
   },
   {
    "title": "CNKI CDMD (中国博士修士学位論文)",
-   "subtitle": "中国の学位論文(博士・修士)データベース (同時アクセス数 : 1)",
+   "subtitle": "中国の学位論文(博士・修士)データベース",
    "platform": "CNKI",
    "route_hint": "institutional_browser",
    "material_types": [
@@ -1446,7 +1446,7 @@
   },
   {
    "title": "Chinese People's Political Consultative Conference(中国人民政治協商会議資料庫)",
-   "subtitle": "中国人民政治協商会議関連の政府刊行物 (同時アクセス数 : 3)",
+   "subtitle": "中国人民政治協商会議関連の政府刊行物",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -1499,7 +1499,7 @@
   },
   {
    "title": "中文期刊全文数拠庫(全国報刊索引)",
-   "subtitle": "中華民国期の中国定期刊行物全文 (同時アクセス数 : 1)",
+   "subtitle": "中華民国期の中国定期刊行物全文",
    "platform": "全国報刊索引",
    "route_hint": "institutional_browser",
    "material_types": [
@@ -1527,7 +1527,7 @@
   },
   {
    "title": "中国近代報紙庫",
-   "subtitle": "近代中国(晩清から民国時期)の新聞 (同時アクセス数 : 1)",
+   "subtitle": "近代中国(晩清から民国時期)の新聞",
    "platform": "全国報刊索引",
    "route_hint": "non_article",
    "material_types": [
@@ -1553,7 +1553,7 @@
   },
   {
    "title": "中華経典古籍庫",
-   "subtitle": "経史子集整理本 (同時アクセス数 : 2)",
+   "subtitle": "経史子集整理本",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -1831,7 +1831,7 @@
   },
   {
    "title": "中国学術文献オンラインサービス (CNKI)",
-   "subtitle": "中国学術雑誌 (同時アクセス数 : 5)",
+   "subtitle": "中国学術雑誌",
    "platform": "CNKI",
    "route_hint": "institutional_browser",
    "material_types": [
@@ -1862,7 +1862,7 @@
   },
   {
    "title": "CNKI CCND (China Core Newspaper Databases)",
-   "subtitle": "中国新聞 (同時アクセス数 : 1)",
+   "subtitle": "中国新聞",
    "platform": "CNKI",
    "route_hint": "non_article",
    "material_types": [
@@ -1946,7 +1946,7 @@
   },
   {
    "title": "Current Decision Support",
-   "subtitle": "診療サポートツール(日本語) (同時アクセス数 : 無制限)",
+   "subtitle": "診療サポートツール(日本語)",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [],
@@ -2798,7 +2798,7 @@
   },
   {
    "title": "Electronic Enlightenment : Letters & Lives",
-   "subtitle": "啓蒙思想家の書簡 (同時アクセス数 : 1)",
+   "subtitle": "啓蒙思想家の書簡",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -3035,7 +3035,7 @@
   },
   {
    "title": "eol",
-   "subtitle": "有価証券報告書・企業情報 (同時アクセス数 : 12)",
+   "subtitle": "有価証券報告書・企業情報",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -3619,7 +3619,7 @@
   },
   {
    "title": "Gale Literature: Dictionary of Literary Biography",
-   "subtitle": "海外の文学者の伝記・評論 (同時アクセス数 : 2)",
+   "subtitle": "海外の文学者の伝記・評論",
    "platform": "Gale Literature",
    "route_hint": "non_article",
    "material_types": [
@@ -3648,7 +3648,7 @@
   },
   {
    "title": "Gale Literature Resource Center",
-   "subtitle": "海外文学の総合データベース(作家情報・文芸批評) (同時アクセス数 : 2)",
+   "subtitle": "海外文学の総合データベース(作家情報・文芸批評)",
    "platform": "Gale Literature",
    "route_hint": "institutional_browser",
    "material_types": [
@@ -3978,7 +3978,7 @@
   },
   {
    "title": "G-Search",
-   "subtitle": "地方紙・業界紙 (同時アクセス数 : 1)",
+   "subtitle": "地方紙・業界紙",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -4117,7 +4117,7 @@
   },
   {
    "title": "Historical Abstracts",
-   "subtitle": "歴史学文献索引 (同時アクセス数 : 3)",
+   "subtitle": "歴史学文献索引",
    "platform": "EBSCOhost",
    "route_hint": "institutional_browser",
    "material_types": [
@@ -4145,7 +4145,7 @@
   },
   {
    "title": "法学紀要データベース",
-   "subtitle": "法学紀要 (同時アクセス数 : 50)",
+   "subtitle": "法学紀要",
    "platform": "TKCローライブラリー",
    "route_hint": "institutional_browser",
    "material_types": [
@@ -4170,7 +4170,7 @@
   },
   {
    "title": "宝巻新集",
-   "subtitle": "宝巻460種余を、原版の図像を付して収録 (同時アクセス数 : 1)",
+   "subtitle": "宝巻460種余を、原版の図像を付して収録",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -4197,7 +4197,7 @@
   },
   {
    "title": "法律文献総合INDEX(法律時報文献月報検索サービス)",
-   "subtitle": "法学文献索引 (同時アクセス数 : 50)",
+   "subtitle": "法学文献索引",
    "platform": null,
    "route_hint": "institutional_browser",
    "material_types": [
@@ -4222,7 +4222,7 @@
   },
   {
    "title": "法律判例文献情報(D1-Law.com)",
-   "subtitle": "法学文献索引 (同時アクセス数 : 1)",
+   "subtitle": "法学文献索引",
    "platform": null,
    "route_hint": "manual_only",
    "material_types": [
@@ -6704,7 +6704,7 @@
    "mapping_confidence": "high"
   },
   {
-   "title": "LSEG Workspace for students(図書館共通アカウント)",
+   "title": "LSEG Workspace for students",
    "subtitle": "金融情報",
    "platform": "LSEG Workspace",
    "route_hint": "non_article",
@@ -6733,7 +6733,7 @@
   },
   {
    "title": "毎索",
-   "subtitle": "毎日新聞、週刊エコノミスト (同時アクセス数 : 3)",
+   "subtitle": "毎日新聞、週刊エコノミスト",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -6786,7 +6786,7 @@
   },
   {
    "title": "Marquis Biographies Online",
-   "subtitle": "世界人物情報 (同時アクセス数 : 1)",
+   "subtitle": "世界人物情報",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -7049,7 +7049,7 @@
   },
   {
    "title": "MICROMEDEX",
-   "subtitle": "エビデンスに基づいた医薬情報データベースポータル (同時アクセス数 : 5)",
+   "subtitle": "エビデンスに基づいた医薬情報データベースポータル",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [],
@@ -7293,7 +7293,7 @@
   },
   {
    "title": "Naxos Music Library",
-   "subtitle": "クラシック音楽中心の音楽ストリーミングサービス (同時アクセス数 : 6)",
+   "subtitle": "クラシック音楽中心の音楽ストリーミングサービス",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -7351,7 +7351,7 @@
   },
   {
    "title": "NEEDS FinancialQUEST",
-   "subtitle": "経済・金融データ (同時アクセス数 : 10)",
+   "subtitle": "経済・金融データ",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -7433,7 +7433,7 @@
   },
   {
    "title": "日本文学Web図書館",
-   "subtitle": "日本文学研究に必要な基礎資料をデータベース化 (同時アクセス数 : 5)",
+   "subtitle": "日本文学研究に必要な基礎資料をデータベース化",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [],
@@ -7606,7 +7606,7 @@
   },
   {
    "title": "日経テレコン21",
-   "subtitle": "日経各紙の記事情報、企業情報、経済統計 (同時アクセス数 : 30)",
+   "subtitle": "日経各紙の記事情報、企業情報、経済統計",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -7636,7 +7636,7 @@
   },
   {
    "title": "日経バリューサーチ",
-   "subtitle": "大学院所属者に限り利用できます (同時アクセス数 : 3)",
+   "subtitle": "企業・業界・財務・マクロ経済データの検索・分析",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -7773,7 +7773,7 @@
   },
   {
    "title": "沖縄タイムス記事データベース",
-   "subtitle": "沖縄タイムスの記事検索・閲覧 (同時アクセス数 : 1)",
+   "subtitle": "沖縄タイムスの記事検索・閲覧",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -7977,7 +7977,7 @@
   },
   {
    "title": "Oxford Art Online",
-   "subtitle": "グローヴ世界美術大事典 (The Dictionary of Art) 他のオンライン版 (同時アクセス数 : 1)",
+   "subtitle": "グローヴ世界美術大事典 (The Dictionary of Art) 他のオンライン版",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -8536,7 +8536,7 @@
   },
   {
    "title": "Powder Diffraction File (PDF-2)",
-   "subtitle": "無機材料分析向け粉末X線回折データベース (同時アクセス数 : 1)",
+   "subtitle": "無機材料分析向け粉末X線回折データベース",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -8963,7 +8963,7 @@
   },
   {
    "title": "Quick Astra Manager",
-   "subtitle": "日本及び世界の総合的な金融・経済情報データベース (同時アクセス数 : 1)",
+   "subtitle": "日本及び世界の総合的な金融・経済情報データベース",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9185,7 +9185,7 @@
   },
   {
    "title": "Routledge Encyclopedia of Philosophy Online",
-   "subtitle": "哲学事典 (同時アクセス数 : 1)",
+   "subtitle": "哲学事典",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9265,7 +9265,7 @@
   },
   {
    "title": "琉球新報データベース",
-   "subtitle": "琉球新報の記事検索・閲覧 (同時アクセス数 : 1)",
+   "subtitle": "琉球新報の記事検索・閲覧",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9361,7 +9361,7 @@
   },
   {
    "title": "最新看護索引Web",
-   "subtitle": "看護の実践・研究・教育に関する文献を集めたデータベース (同時アクセス数 : 6)",
+   "subtitle": "看護の実践・研究・教育に関する文献を集めたデータベース",
    "platform": null,
    "route_hint": "institutional_browser",
    "material_types": [
@@ -9387,7 +9387,7 @@
   },
   {
    "title": "日本語版サンフォード感染症治療ガイド-アップデート版-",
-   "subtitle": "診療サポートツール(日本語) (同時アクセス数 : 5)",
+   "subtitle": "診療サポートツール(日本語)",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9413,7 +9413,7 @@
   },
   {
    "title": "産経新聞データベース",
-   "subtitle": "産経新聞の記事全文データベース (同時アクセス数 : 2)",
+   "subtitle": "産経新聞の記事全文データベース",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9588,7 +9588,7 @@
   },
   {
    "title": "四庫全書電子版",
-   "subtitle": "漢籍叢書 (同時アクセス数 : 2)",
+   "subtitle": "漢籍叢書",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9694,7 +9694,7 @@
    "mapping_confidence": "medium"
   },
   {
-   "title": "大学メディアセンターリポジトリ",
+   "title": "機関リポジトリ（メディアセンター）",
    "subtitle": "メディアセンターリポジトリ",
    "platform": null,
    "route_hint": "non_article",
@@ -9778,7 +9778,7 @@
   },
   {
    "title": "宋代墓誌銘数拠庫:初編",
-   "subtitle": "中国宋代の石刻文献 (同時アクセス数 : 2)",
+   "subtitle": "中国宋代の石刻文献",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9804,7 +9804,7 @@
   },
   {
    "title": "宋代墓誌銘数拠庫:続編",
-   "subtitle": "中国宋代の石刻文献 (同時アクセス数 : 2)",
+   "subtitle": "中国宋代の石刻文献",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9830,7 +9830,7 @@
   },
   {
    "title": "Speeda (旧 スピーダ)",
-   "subtitle": "国内外企業・産業分析プラットフォーム (同時アクセス数 : 1)",
+   "subtitle": "国内外企業・産業分析プラットフォーム",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -9857,7 +9857,7 @@
   },
   {
    "title": "Speeda(旧 スピーダ)",
-   "subtitle": "国内外企業・産業分析プラットフォーム (同時アクセス数 : 2)",
+   "subtitle": "国内外企業・産業分析プラットフォーム",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -10096,7 +10096,7 @@
   },
   {
    "title": "Super法令Web",
-   "subtitle": "現行法令(日本) (同時アクセス数 : 50)",
+   "subtitle": "現行法令(日本)",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -10244,7 +10244,7 @@
   },
   {
    "title": "台湾日日新報",
-   "subtitle": "日本統治期台湾発行の新聞 (同時アクセス数 : 1)",
+   "subtitle": "日本統治期台湾発行の新聞",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -10272,7 +10272,7 @@
   },
   {
    "title": "台湾総督府府報",
-   "subtitle": "台湾総督府府報の全文検索データベース (同時アクセス数 : 1)",
+   "subtitle": "台湾総督府府報の全文検索データベース",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -10349,7 +10349,7 @@
   },
   {
    "title": "The Database of National Congress (全国人民代表大会資料庫)",
-   "subtitle": "全国人民代表大会(第一回～) (同時アクセス数 : 3)",
+   "subtitle": "全国人民代表大会(第一回～)",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -10376,7 +10376,7 @@
   },
   {
    "title": "The Database of the Communist Party of China(中国共産党資料庫)",
-   "subtitle": "中国共産党発表の党と国家に関する文献 (同時アクセス数 : 3)",
+   "subtitle": "中国共産党発表の党と国家に関する文献",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -10454,7 +10454,7 @@
   },
   {
    "title": "TKCローライブラリー",
-   "subtitle": "法律情報データベース(日本) (同時アクセス数 : 50)",
+   "subtitle": "法律情報データベース(日本)",
    "platform": null,
    "route_hint": "institutional_browser",
    "material_types": [
@@ -10528,7 +10528,7 @@
    "mapping_confidence": "medium"
   },
   {
-   "title": "大学・医中誌診療ガイドライン情報データベース",
+   "title": "東邦大学・医中誌診療ガイドライン情報データベース",
    "subtitle": "診療ガイドライン情報",
    "platform": null,
    "route_hint": "non_article",
@@ -10553,8 +10553,8 @@
    "mapping_confidence": "medium"
   },
   {
-   "title": "大学史料編纂所データベース",
-   "subtitle": "大学史料編纂所が作成する文書・記録史料に関する各種データベース",
+   "title": "東京大学史料編纂所データベース",
+   "subtitle": "東京大学史料編纂所が作成する文書・記録史料に関する各種データベース",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -10612,7 +10612,7 @@
   },
   {
    "title": "唐代墓誌銘数拠庫",
-   "subtitle": "中国唐代の石刻文献 (同時アクセス数 : 2)",
+   "subtitle": "中国唐代の石刻文献",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -10942,7 +10942,7 @@
   },
   {
    "title": "Web OYA-bunko (大宅壮一文庫雑誌記事索引)",
-   "subtitle": "大衆誌を中心とした雑誌記事索引 (同時アクセス数 : 1)",
+   "subtitle": "大衆誌を中心とした雑誌記事索引",
    "platform": null,
    "route_hint": "institutional_browser",
    "material_types": [
@@ -10967,7 +10967,7 @@
   },
   {
    "title": "Westlaw Japan",
-   "subtitle": "法令・判例(日本) (同時アクセス数 : 250)",
+   "subtitle": "法令・判例(日本)",
    "platform": null,
    "route_hint": "institutional_browser",
    "material_types": [
@@ -11019,7 +11019,7 @@
   },
   {
    "title": "WHOPLUS",
-   "subtitle": "国内外の著名人の人物情報 (同時アクセス数 : 2)",
+   "subtitle": "国内外の著名人の人物情報",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -11308,7 +11308,7 @@
   },
   {
    "title": "ヨミダス",
-   "subtitle": "読売新聞 1874- (同時アクセス数 : 5)",
+   "subtitle": "読売新聞 1874-",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -11332,7 +11332,7 @@
   },
   {
    "title": "雑誌記事索引データベース(ざっさくプラス)",
-   "subtitle": "総合誌・地方誌雑誌記事索引(明治～) (同時アクセス数 : 10)",
+   "subtitle": "総合誌・地方誌雑誌記事索引(明治～)",
    "platform": null,
    "route_hint": "institutional_browser",
    "material_types": [
@@ -11391,7 +11391,7 @@
   },
   {
    "title": "全宋詩分析系統",
-   "subtitle": "中国宋詩 (同時アクセス数 : 2)",
+   "subtitle": "中国宋詩",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [
@@ -11418,7 +11418,7 @@
   },
   {
    "title": "全唐詩分析系統",
-   "subtitle": "中国唐詩 (同時アクセス数 : 2)",
+   "subtitle": "中国唐詩",
    "platform": null,
    "route_hint": "non_article",
    "material_types": [

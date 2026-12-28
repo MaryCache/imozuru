@@ -338,6 +338,24 @@ class BarrierAndFulltextTests(unittest.TestCase):
         self.assertTrue(ok, stats)
 
 
+def _has_pdf_extractor() -> bool:
+    return access.fetch.pdf_text_command(Path("dummy.pdf"), Path("dummy.txt")) is not None
+
+
+def _extract_test_pdf_fallback(pdf_path: Path) -> str:
+    raw = pdf_path.read_bytes().decode("latin-1", errors="ignore")
+    lines: list[str] = []
+    suffix = ") Tj T*"
+    for line in raw.splitlines():
+        if line.startswith("(") and line.endswith(suffix):
+            body = line[1:-len(suffix)]
+            body = body.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            lines.append(body)
+    text = "\n".join(lines)
+    pdf_path.with_suffix(".txt").write_text(text, encoding="utf-8")
+    return text
+
+
 class SaveVerifiedBytesTests(unittest.TestCase):
     """PDF 保存前検証・抽出失敗時の保持・HTML 本文保存を検査します。"""
 
@@ -346,6 +364,12 @@ class SaveVerifiedBytesTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.topic = Path(tmp.name).resolve() / "topic"
         (self.topic / "sources").mkdir(parents=True)
+        if not _has_pdf_extractor():
+            patcher = mock.patch.object(
+                access.fetch, "pdf_to_text", side_effect=_extract_test_pdf_fallback
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def _save(self, payload: bytes, *, is_pdf: bool, payload_is_html: bool = False, name: str = "paper-2024"):
         return access._save_verified_bytes(
@@ -371,9 +395,11 @@ class SaveVerifiedBytesTests(unittest.TestCase):
         short_pdf = make_text_pdf(["Short text only."])
         ok, reason = self._save(short_pdf, is_pdf=True)
         self.assertFalse(ok)
-        retained = self.topic / "sources" / "paper-2024.pdf"
+        retained = self.topic / "inbox" / "paper-2024.unverified.pdf"
         self.assertTrue(retained.is_file())
         self.assertEqual(retained.read_bytes(), short_pdf)
+        self.assertEqual(list((self.topic / "sources").iterdir()), [])
+        self.assertIn("inbox/paper-2024.unverified.pdf", reason)
         self.assertIn("保持", reason)
         log = json.loads((self.topic / "fetch-log.jsonl").read_text(encoding="utf-8").splitlines()[-1])
         self.assertEqual(log["status"], "FAIL")
@@ -385,13 +411,15 @@ class SaveVerifiedBytesTests(unittest.TestCase):
             ok, reason = self._save(VALID_PDF_BYTES, is_pdf=True)
         self.assertFalse(ok)
         self.assertIn("抽出に失敗", reason)
-        self.assertTrue((self.topic / "sources" / "paper-2024.pdf").is_file())
+        self.assertTrue((self.topic / "inbox" / "paper-2024.unverified.pdf").is_file())
+        self.assertEqual(list((self.topic / "sources").iterdir()), [])
 
     def test_wall_pdf_is_not_retained(self) -> None:
         wall_pdf = make_text_pdf(["Access denied. " + ("Please purchase this article. " * 80)])
         ok, _reason = self._save(wall_pdf, is_pdf=True)
         self.assertFalse(ok)
         self.assertFalse((self.topic / "sources" / "paper-2024.pdf").exists())
+        self.assertFalse((self.topic / "inbox" / "paper-2024.unverified.pdf").exists())
 
     def test_html_fulltext_payload_saves_markdown_abstract_only_fails(self) -> None:
         doi = "10.1234/example.123"
@@ -425,6 +453,12 @@ class BrowserFlowRobustnessTests(unittest.TestCase):
         self.profile_dir = self.base / "profile"
         self.profile_dir.mkdir(mode=0o700)
         access.init_access_config(self.topic, allow_browser_session=True, now=FIXED_NOW)
+        if not _has_pdf_extractor():
+            patcher = mock.patch.object(
+                access.fetch, "pdf_to_text", side_effect=_extract_test_pdf_fallback
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def _fetch(self, driver: FakeBrowserDriver, *, doi: str, name: str = "paper-2024"):
         return access.fetch_access(
@@ -706,7 +740,8 @@ class BrowserFlowRobustnessTests(unittest.TestCase):
         rc, rep = self._fetch(driver, doi=doi)
         self.assertEqual(rc, 1)
         self.assertEqual(rep["results"][0]["classification"], "pdf_extraction_failed")
-        self.assertTrue((self.topic / "sources" / "paper-2024.pdf").is_file())
+        self.assertTrue((self.topic / "inbox" / "paper-2024.unverified.pdf").is_file())
+        self.assertEqual(list((self.topic / "sources").iterdir()), [])
 
     def test_manual_only_platform_is_still_refused_before_browser(self) -> None:
         doi = "10.1080/example.2024.1234567"

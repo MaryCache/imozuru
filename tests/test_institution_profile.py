@@ -113,7 +113,7 @@ class InstitutionProfileTests(unittest.TestCase):
             out = subprocess.run(
                 [sys.executable, str(ROOT / "skills/imozuru/scripts/scholar.py"),
                  "catalog", "--institution-profile", path, "--json"],
-                capture_output=True, text=True, timeout=60)
+                capture_output=True, text=True, encoding="utf-8", timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)
             data = json.loads(out.stdout)
             self.assertEqual(data["institution"]["id"], "my-library")
@@ -122,7 +122,7 @@ class InstitutionProfileTests(unittest.TestCase):
                 [sys.executable, str(ROOT / "skills/imozuru/scripts/scholar.py"),
                  "search-url", "--platform", "IEEE Xplore", "--query", "p300",
                  "--institution-profile", path],
-                capture_output=True, text=True, timeout=60)
+                capture_output=True, text=True, encoding="utf-8", timeout=60)
             self.assertEqual(out2.returncode, 3)
             self.assertFalse(json.loads(out2.stdout)["supported"])
 
