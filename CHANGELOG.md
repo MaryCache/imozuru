@@ -10,6 +10,8 @@ imozuruのバージョンごとの変更を記録します。
 
 ## [未公開]
 
+## [3.2.0] - 2026-12-29
+
 ### 修正
 
 - `references/output-formats.md` の extracts.json の形に、`scripts/report.py` が受け付けてページに表示する `context_note` を書き足しました。これまでは形の説明に無く、使われないままになっていました（#32）。
@@ -266,7 +268,8 @@ AIの判断能力は形式知・ノウハウを収集することで強化され
 - 検索結果から来るURL・本文・フィードを、他人が細工したものとして扱う。
 - 文字の層が無いPDFのOCRで、言語データから言語を選び、意味をなさない読み取りを失敗として扱う（#11）。
 
-[未公開]: https://github.com/MaryCache/imozuru/compare/v3.1.0...dev
+[未公開]: https://github.com/MaryCache/imozuru/compare/v3.2.0...dev
+[3.2.0]: https://github.com/MaryCache/imozuru/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/MaryCache/imozuru/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/MaryCache/imozuru/compare/v2.3.3...v3.0.0
 [2.3.3]: https://github.com/MaryCache/imozuru/compare/v2.3.2...v2.3.3
