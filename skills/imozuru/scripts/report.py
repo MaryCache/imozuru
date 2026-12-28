@@ -38,6 +38,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import skin  # noqa: E402  見た目（コルク板と象牙の紙）と色は skin.py・palette.py の1か所に置く
 import _core  # noqa: E402  抜き書きの照合・出典の正規化は他のスクリプトと共有する
+import paper_check  # noqa: E402  論文データ整合性ステータス（paper-checks.json）を引用欄へ表示する
 
 # 2026-10-21 まで使っていた状態の言葉。前に書いた extracts.json も読めるよう、新しい言葉に読み替える
 OLD_STATUS = {"付いた": "根拠あり", "一部だけ": "一部のみ", "付かなかった": "根拠なし"}
@@ -132,14 +133,7 @@ def file_groups(cell: str) -> list[list[str]]:
 
 
 def cell_urls(cell: str) -> list[str]:
-    urls = []
-    for u in SOURCE_URL.findall(cell):
-        u = u.rstrip(".,;:")
-        while u.endswith(")") and u.count(")") > u.count("("):
-            u = u[:-1]
-        if link_url(u):
-            urls.append(u)
-    return urls
+    return [u for u, _d in paper_check.extract_map_cell_urls(cell) if link_url(u)]
 
 
 @lru_cache(maxsize=64)
@@ -166,7 +160,13 @@ def _source_rows(map_path: str, _mtime: int) -> tuple:
                 continue
             groups = file_groups(cells[fi])
             # 「同上」は前の行の URL を引き継がない。手元では、別々の論文が並ぶ行で「URL は log 参照」の注記を繰り返す意味だった
-            urls = cell_urls(cells[ui])
+            ordered = [(u, d) for u, d in paper_check.extract_map_cell_urls(cells[ui]) if link_url(u)]
+            raw_urls = [u for u, _d in ordered]
+            # ファイル群数と出現数が複数で一致するときは重複除去前に位置順で組にする
+            if len(groups) > 1 and len(raw_urls) == len(groups):
+                rows += [(tuple(g), u) for g, u in zip(groups, raw_urls)]
+                continue
+            urls = paper_check.deduplicate_map_cell_urls(ordered)
             # URL が1つなら、その行のファイル全部の元。ファイルの単位と同じ数なら順に組にする。
             # 数が合わないときは付けない（違うページへのリンクは、リンクが無いより悪い）
             if len(urls) == 1:
@@ -347,6 +347,31 @@ OUT_ICON = ('<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" 
             'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>')
 
 
+def _resolve_quote_integrity(
+    src_dir: Path, q: dict, *, url: str = "", origin: object = None
+) -> tuple[dict | None, str | None, str | None]:
+    """引用 1 件のデータ整合性記録・DOI・表示行を返す。対象外（DOI 無し・未登録）なら表示行 None。"""
+    topic = Path(src_dir).parent
+    sf = q.get("file") if isinstance(q.get("file"), str) else None
+    raw_urls = tuple(
+        v for v in (q.get("doi"), q.get("origin"), origin, q.get("url"), url)
+        if isinstance(v, str) and v.strip()
+    )
+    dois = paper_check.collect_reference_dois(topic, source_file=sf, raw_urls=raw_urls)
+    doi = dois[0] if dois else None
+    entry = paper_check.lookup_paper_integrity(topic, source_file=sf, urls=raw_urls)
+    if doi is None and isinstance(entry, dict) and isinstance(entry.get("doi"), str) and entry["doi"].strip():
+        doi = paper_check.fetch.normalize_doi(entry["doi"])
+    if entry is not None:
+        return entry, doi, paper_check.format_integrity_line(entry)
+    if doi is not None:
+        return None, doi, paper_check.format_integrity_line(None)
+    if "data_integrity" in q and q["data_integrity"] is not None:
+        di = q["data_integrity"]
+        return (di if isinstance(di, dict) else None), None, paper_check.format_integrity_line(di)
+    return None, None, None
+
+
 def quote_html(src_dir: Path, q: dict, ctx: list[str], c0: int) -> str:
     loc = f"{q['file']}:{q['line']}" + (f"-{q['end']}" if q.get("end") else "")
     hit = range(q["line"], (q.get("end") or q["line"]) + 1)
@@ -369,6 +394,11 @@ def quote_html(src_dir: Path, q: dict, ctx: list[str], c0: int) -> str:
     origin = q["origin"] if "origin" in q else source_provenance(src_dir, q["file"]).get("origin")
     if origin_html := origin_meta_html(origin, url):
         meta.append(origin_html)
+    entry, _doi, integrity_line = _resolve_quote_integrity(src_dir, q, url=url, origin=origin)
+    if integrity_line:
+        raw_st = entry.get("status") if isinstance(entry, dict) and entry.get("status") else "unchecked"
+        safe_cls = re.sub(r"[^a-z0-9_-]", "", str(raw_st).lower()) or "unchecked"
+        meta.append(f'<span class="integrity st-{safe_cls}">{esc(integrity_line)}</span>')
     if q.get("mark"):
         meta.append(f'<span class="mark">{esc(q["mark"])}</span>')
     if q.get("context_note"):
@@ -397,6 +427,9 @@ figcaption a.src{display:inline-flex;align-items:center;gap:.25rem;color:inherit
 figcaption a.src svg{flex:none}
 code{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.78rem}
 .mark{color:var(--accent)}
+.integrity{font-size:.75rem;border:1px solid var(--line);border-radius:4px;padding:0 .35rem}
+.integrity.st-passed{border-color:var(--accent);color:var(--accent)}
+.integrity.st-anomaly_detected{border-color:var(--beni);color:var(--beni);font-weight:600}
 details{margin-top:.5rem;font-size:.8rem}
 summary{cursor:pointer;color:var(--sub)}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem;line-height:1.6;max-height:22rem;overflow:auto;margin:.4rem 0 0}
@@ -409,11 +442,16 @@ footer{margin-top:2rem;font-size:.8rem}
 
 
 def main() -> int:
-    if len(sys.argv) < 2:
+    raw_args = sys.argv[1:]
+    pos_args = [a for a in raw_args if not a.startswith("-")]
+    flags = [a for a in raw_args if a.startswith("-")]
+    unknown = [f for f in flags if f not in ("--check", "--strict-paper-check")]
+    if len(pos_args) != 1 or unknown:
         print(__doc__, file=sys.stderr)
         return 2
-    topic = Path(sys.argv[1]).expanduser()
-    check_only = "--check" in sys.argv
+    topic = Path(pos_args[0]).expanduser()
+    check_only = "--check" in flags
+    strict_paper_check = "--strict-paper-check" in flags
     data = json.loads((topic / "extracts.json").read_text(encoding="utf-8"))
     src = topic / "sources"
 
@@ -432,6 +470,32 @@ def main() -> int:
         if signed_bad:  # 行番号のずれや言い換えで落ちたときにまで出すと、原因を取り違える
             print(MINUS_HINT)
         return 1
+
+    try:
+        anomaly_blocks: list[str] = []
+        unchecked_blocks: list[str] = []
+        for kind, g in groups:
+            c_status = OLD_STATUS.get(g.get("status"), g.get("status")) if kind == "claims" else None
+            for q in g.get("quotes", []):
+                url = link_url(q.get("url")) or source_url(src, q["file"])
+                origin = q["origin"] if "origin" in q else source_provenance(src, q["file"]).get("origin")
+                entry, doi, _ = _resolve_quote_integrity(src, q, url=url, origin=origin)
+                if kind == "claims" and c_status == "根拠あり" and entry is not None and entry.get("status") == paper_check.STATUS_ANOMALY:
+                    anomaly_blocks.append(f"{g.get('claim', '')}: {q['file']} ({paper_check.format_integrity_line(entry)})")
+                if strict_paper_check and doi and (entry is None or entry.get("status") not in paper_check.VALID_DECIDED_STATUSES):
+                    unchecked_blocks.append(f"{q['file']}: DOI {doi}")
+    except (paper_check.CheckUsageError, OSError) as exc:
+        print(f"paper-checks.json を読めない: {exc}", file=sys.stderr)
+        return 1
+    if anomaly_blocks:
+        print("データ整合性に異常がある論文を『根拠あり』の根拠には使えない（該当 claim を除外するか『一部のみ』『根拠なし』へ格下げする）:")
+        print("\n".join("  " + b for b in anomaly_blocks))
+        return 1
+    if unchecked_blocks:
+        print("未確認の DOI 論文が含まれている（--strict-paper-check）:")
+        print("\n".join("  " + b for b in unchecked_blocks))
+        return 1
+
     total = sum(len(g.get("quotes", [])) for _, g in groups)
     print(f"照合 OK: 抜き書き {total} 件がすべて原文のとおり")
     if check_only:

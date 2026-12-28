@@ -43,6 +43,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _core  # noqa: E402  URL の鍵は chain.py・corpus.py と同じ関数で作る
+import paper_check  # noqa: E402  論文データ整合性（paper-checks.json）の異常ブロックと厳格検査に使う
 import report  # noqa: E402  照合と引用の描画は抜き書きと同じものを使う
 import skin  # noqa: E402  見た目（コルク板と象牙の紙）は抜き書き・ダッシュボードと共通
 
@@ -181,7 +182,41 @@ CLAIM_STATUS = ("根拠あり", "一部のみ", "根拠なし")
 SITES_SHOWN = 10
 
 
-def check(topic: Path, data: dict) -> list[str]:
+def _iter_cited_quotes(data: dict):
+    levels = data.get("levels") or {}
+    for key, name, _ in LEVELS:
+        lv = levels.get(key)
+        if not isinstance(lv, dict):
+            continue
+        for i, s in enumerate(lv.get("summary") or [], 1):
+            if isinstance(s, dict):
+                for q in s.get("quotes") or []:
+                    yield f"{name}の要旨 {i}文目", q
+        for t in lv.get("terms") or []:
+            if isinstance(t, dict):
+                for i, s in enumerate(t.get("sentences") or [], 1):
+                    if isinstance(s, dict):
+                        for q in s.get("quotes") or []:
+                            yield f"{name}の用語「{t.get('term')}」 {i}文目", q
+        for a in lv.get("answers") or []:
+            if isinstance(a, dict):
+                for i, s in enumerate(a.get("sentences") or [], 1):
+                    if isinstance(s, dict):
+                        for q in s.get("quotes") or []:
+                            yield f"{name}の論点「{a.get('claim')}」 {i}文目", q
+        for qz in lv.get("quiz") or []:
+            if isinstance(qz, dict):
+                for i, s in enumerate(qz.get("answer") or [], 1):
+                    if isinstance(s, dict):
+                        for q in s.get("quotes") or []:
+                            yield f"{name}の問い「{str(qz.get('q') or '')[:20]}」の答え {i}文目", q
+    for i, s in enumerate(data.get("people_places") or [], 1):
+        if isinstance(s, dict):
+            for q in s.get("quotes") or []:
+                yield f"人物と媒体 {i}文目", q
+
+
+def check(topic: Path, data: dict, *, strict_paper_check: bool = False) -> list[str]:
     src = topic / "sources"
     bad = []
     levels = data.get("levels") or {}
@@ -206,6 +241,29 @@ def check(topic: Path, data: dict) -> list[str]:
             bad.append(f"論点の状態は {'・'.join(CLAIM_STATUS)} のどれか: {json.dumps(c, ensure_ascii=False)[:60]}")
     if data.get("people_places"):
         bad += sentence_problems(src, "人物と媒体", data["people_places"])
+    if not bad:
+        try:
+            for where, q in _iter_cited_quotes(data):
+                if not isinstance(q, dict) or not isinstance(q.get("file"), str):
+                    continue
+                url = report.link_url(q.get("url")) or report.source_url(src, q["file"])
+                origin = q["origin"] if "origin" in q else report.source_provenance(src, q["file"]).get("origin")
+                raw_urls = tuple(
+                    v for v in (q.get("doi"), q.get("origin"), origin, q.get("url"), url)
+                    if isinstance(v, str) and v.strip()
+                )
+                dois = paper_check.collect_reference_dois(topic, source_file=q["file"], raw_urls=raw_urls)
+                entry, resolved_doi, _ = report._resolve_quote_integrity(src, q, url=url, origin=origin)
+                doi = resolved_doi or (dois[0] if dois else None)
+                if entry is not None and entry.get("status") == paper_check.STATUS_ANOMALY:
+                    bad.append(
+                        f"{where}: データ整合性に異常がある論文を解説の根拠に使えない（{q['file']}: "
+                        f"{paper_check.format_integrity_line(entry)}）"
+                    )
+                elif strict_paper_check and doi and (entry is None or entry.get("status") not in paper_check.VALID_DECIDED_STATUSES):
+                    bad.append(f"{where}: 未確認の DOI 論文 {doi} が含まれている（--strict-paper-check）")
+        except (paper_check.CheckUsageError, OSError) as exc:
+            bad.append(f"paper-checks.json を読めない: {exc}")
     return bad
 
 
@@ -461,7 +519,7 @@ REMEMBER_JS = ("try{var k='imozuru-digest-lv',v=localStorage.getItem(k),e=v&&doc
                "i.addEventListener('change',function(){try{localStorage.setItem(k,i.id)}catch(x){}})})}catch(x){}")
 
 
-def build(topic: Path, check_only: bool) -> int:
+def build(topic: Path, check_only: bool, *, strict_paper_check: bool = False) -> int:
     data = json.loads((topic / "digest.json").read_text(encoding="utf-8"))
     # 壊れた記録を飛ばすと調査の全件と誤認させるので、理由を出して前のページを残す
     try:
@@ -469,7 +527,7 @@ def build(topic: Path, check_only: bool) -> int:
     except ValueError as e:
         print(f"{topic / QUERIES} を読めなかった: {e}", file=sys.stderr)
         return 1
-    bad = check(topic, data)
+    bad = check(topic, data, strict_paper_check=strict_paper_check)
     if bad:
         print("根拠の照合に通らない文がある（根拠が無いか、引用が原文と合わない）:")
         print("\n".join("  " + b for b in bad))
@@ -548,7 +606,14 @@ def main() -> int:
         return 2
     if args[0] == "add" and len(args) >= 2:
         return add(args[1:])
-    return build(Path(args[0]).expanduser(), "--check" in args[1:])
+    pos_args = [a for a in args if not a.startswith("-")]
+    flags = [a for a in args if a.startswith("-")]
+    unknown = [f for f in flags if f not in ("--check", "--strict-paper-check")]
+    if len(pos_args) != 1 or unknown:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return build(Path(pos_args[0]).expanduser(), "--check" in flags,
+                 strict_paper_check="--strict-paper-check" in flags)
 
 
 if __name__ == "__main__":

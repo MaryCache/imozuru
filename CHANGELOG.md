@@ -17,6 +17,7 @@ imozuruのバージョンごとの変更を記録します。
 
 ### 追加
 
+- 学術論文を根拠に採用する際の決定論的データ整合性チェッカー `skills/imozuru/scripts/paper_check.py` と手順書 `skills/imozuru/references/paper-check.md` を追加しました。生データ公開有無・定番シード乱数列（NumPy `PCG64`/`RandomState`・R・MATLAB）一致・小数部4桁以上の重複・3点中点/隔点補間・スケーリングコピー・GRIM等の算術整合とファイル重複・既存監査台帳/公式撤回照合を検査して `paper-checks.json` へ記録し、外部検証CLI [mekiki](https://github.com/sahenjp/mekiki) が導入済みの環境では形式証明付き検査結果も自動で合流させます。`report.py`・`digest.py` は必須欄 `データ整合性` を出力し、`異常あり` データの現役根拠採用を `ledger.py verify` とともに機械阻止します。
 - 大学図書館のデータベース一覧（426件）と出版社・プラットフォーム34系統への取得ルートを既存道具へ組み込みました。`scholar.py catalog|search-url` がカタログ検索と検索URL生成、`biblio.py route` が無料公開版・公式TDM・機関ブラウザ・手動取り込みの順の取得計画（通信なし）とキュー連携、`access.py` が manual-only 出版社の自動取得拒否とAI利用警告の付与を受け持ちます。機関/TDM経路は既存の本人オプトインを前提とし、自動取得が規約上できないものは手動のみとして明示します。426件すべてへ系統対応付けと経路・本文経路・理由を付け、プラットフォーム表を112系統へ拡張して検索・本文・PDF URLテンプレート（検証状態つき）と機関プロキシ経由URL組み立てを追加しました。`access.py` はPDF検出・保存前検証・ログイン/抄録のみページの失敗判定を系統横断で堅牢化しました。詳細は `skills/imozuru/references/tools.md`（#33）。
 
 ## [3.1.0] - 2026-12-15

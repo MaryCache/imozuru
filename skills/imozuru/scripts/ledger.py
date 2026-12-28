@@ -1054,6 +1054,37 @@ def _fact_shape_problems(fact: dict) -> list[str]:
     return problems
 
 
+def _verify_fact_paper_integrity(topic: Path, fid: object, fact: dict, row: dict | None, rep: _Report) -> None:
+    """paper-checks.json が存在するとき、活きた事実が異常判定論文を参照していないか確認する。"""
+    checks_path = topic / "paper-checks.json"
+    if not checks_path.exists() and not checks_path.is_symlink():
+        return
+    # 台帳単体試験の静的インポート検査と整合を保ち、検証ファイルがある時だけ読む
+    import paper_check  # noqa: PLC0415
+
+    raw_urls = tuple(
+        v for v in (
+            fact.get("doi"),
+            fact.get("origin"),
+            fact.get("url"),
+            row.get("origin") if row else None,
+            row.get("url") if row else None,
+        )
+        if isinstance(v, str) and v.strip()
+    )
+    try:
+        paper_check.collect_reference_dois(topic, source_file=fact["file"], raw_urls=raw_urls)
+        entry = paper_check.lookup_paper_integrity(topic, source_file=fact["file"], urls=raw_urls)
+    except (paper_check.CheckUsageError, OSError) as exc:
+        rep.errors.append(f"{fid}: {paper_check.CHECKS_FILE} を読めない: {exc}")
+        return
+    if entry is not None and entry.get("status") == paper_check.STATUS_ANOMALY:
+        rep.errors.append(
+            f"{fid}: 参照論文 {entry.get('key') or fact['file']} に"
+            f"{paper_check.format_integrity_line(entry)}"
+        )
+
+
 def _verify_fact(topic: Path, fact: dict, rows: dict[str, dict], rep: _Report) -> None:
     fid = fact.get("id")
     shape = _fact_shape_problems(fact)
@@ -1066,6 +1097,7 @@ def _verify_fact(topic: Path, fact: dict, rows: dict[str, dict], rep: _Report) -
         rep.errors.append(f"{fid}: 抜き書きを原文と照合できない: {check.reason}")
     rep.omission_warnings += [f"{fid}: {w}" for w in check.warnings]
     row = rows.get(fact["file"])
+    _verify_fact_paper_integrity(topic, fid, fact, row, rep)
     if row is None:
         rep.errors.append(f"{fid}: 原文 {fact['file']} が saved_verified でない（記録か実ファイルが無い）")
         return

@@ -24,6 +24,8 @@ AIの判断能力は形式知・ノウハウを収集することで強化され
 3.1では、有料出版誌が主流のバイオ・神経科学・人文系を含む学術分野へ対応するため、標準ライブラリ完結の学術検索・書誌記録コア（`scholar.py`・`biblio.py`）と、本人契約に基づく独立オプトイン取得拡張（`access.py`）の2層を追加しました。
 7つのオープン学術DBの横断検索、BibTeX/RIS書き出し、PRISMA-S 16項目準拠の探索記録、未取得有料文献のキュー出力を標準機能として備え、利用規約を確認して明示的に有効化した場合のみ公式TDM APIと機関SSOログイン済みの専用ブラウザから契約範囲の論文を取得します。
 
+3.2では、大学図書館のデータベース一覧（426件・112系統）と機関プロファイルによる取得ルート計画、および論文の公開データ・数表・公式撤回記録を誰が検算しても一致する決定論規則だけで検査する `paper_check.py`（[mekiki](https://github.com/sahenjp/mekiki) 自動合流・必須欄 `データ整合性`・異常論文の現役根拠ブロック）を追加しました。
+
 バージョンごとの変更は [CHANGELOG.md](CHANGELOG.md) に記載しています。
 
 ## 既存のAI調査手法との差別化点
@@ -228,6 +230,7 @@ imozuruの `SKILL.md` は、Claude Codeの `Agent`・Codex CLIの `spawn_agent`�
 | `tesseract` の言語データ `jpn` と `jpn_vert` | 日本語のスキャンPDFを、横書きも縦書きも読む（入っていれば自動で使う。環境変数 `IMOZURU_OCR_LANG` で `jpn+eng` のように指定もできる） | 英語だけで読む。日本語のPDFは読み取りの確信度が低いので `FAIL` になる |
 | `yt-dlp` | YouTubeの字幕を取得する | 動画は `FAIL` になる |
 | [ax](https://github.com/yusukebe/ax) | HTMLをmarkdownにする | 標準ライブラリで文字だけを取り出す（見出しや表の形はaxのほうがよく残る） |
+| [mekiki](https://github.com/sahenjp/mekiki) | `paper_check.py` で形式証明付きの統計・表検査を合流させる | 標準ライブラリ完結の7項目決定論検査だけで動作する |
 | `playwright`（PythonパッケージとChromium） | `access.py` の機関ログイン済み専用ブラウザを使う（任意オプトイン） | 専用ブラウザ経路は使わず、無料OA・公式TDM API・`biblio.py queue`＋`inbox/`手動取り込みで動作する |
 
 引用をたどる `chain.py` は [OpenAlex](https://openalex.org/) のAPIを使いますが、APIキーは必要ありません。
@@ -270,6 +273,7 @@ bibliography.ris     RIS書誌ファイル（biblio.py export）
 prisma-s.md          PRISMA-S 16項目準拠の探索記録（biblio.py prisma、prisma-s.jsonも生成）
 paywall-queue.json   未取得有料文献のキュー（biblio.py queue、inbox/*.meta.json雛形も生成）
 access-config.json   トピック単位のオプトイン取得設定（access.py init-config、既定は全閉鎖）
+paper-checks.json    論文データの決定論的整合性検査の記録（paper_check.py）
 digest.json          詳細レポートの解説
 digest.html          詳細レポート（Lv1〜Lv3 の解説と、検索の全記録）
 view.html            単一トピックの洞察レポート（上限超過の監査証跡は view-audit.html へ分離）

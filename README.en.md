@@ -22,6 +22,8 @@ On the synthesis side, `imogui` (literally "eating sweet potatoes", not a GUI to
 The 3.1 update extends imozuru to academic domains dominated by subscription journals (such as biology, neuroscience, and the humanities) with two separate layers: a Python standard-library core (`scholar.py` and `biblio.py`) and an independent opt-in acquisition layer (`access.py`) for users with legitimate institutional or personal subscriptions.
 Out of the box, it provides cross-database search across seven open scholarly APIs, BibTeX/RIS export, PRISMA-S 16-item search logs, and a paywall queue; only when a user reviews the terms and explicitly opts in does it query official publisher TDM APIs and a dedicated institutional-SSO browser profile within the user's entitled scope.
 
+The 3.2 update adds an institutional library database catalogue (426 databases across 112 platform families) with offline route planning and institution profiles, together with `paper_check.py`, a deterministic paper data integrity checker (with automatic [mekiki](https://github.com/sahenjp/mekiki) formal-proof integration, a mandatory integrity status field, and mechanical blocking of flagged papers as active evidence).
+
 Changes by version are listed in [CHANGELOG.md](CHANGELOG.md) (in Japanese).
 
 The name comes from *imozuru-shiki* (芋づる式), the Japanese idiom for things coming up one after another, like sweet potatoes pulled up on a single vine.
@@ -230,6 +232,7 @@ The scripts run on the Python 3.10+ standard library alone, and use the followin
 | `tesseract` language data `jpn` and `jpn_vert` | Reading Japanese scans, both horizontal and vertical (used automatically when installed; set `IMOZURU_OCR_LANG`, e.g. `jpn+eng`, to choose) | OCR runs in English only; a Japanese PDF reports `FAIL` because the recognition confidence is low |
 | `yt-dlp` | Downloading YouTube captions | Videos report `FAIL` |
 | [ax](https://github.com/yusukebe/ax) | Turning HTML into Markdown | Falls back to the standard library and extracts the text only (ax keeps headings and tables better) |
+| [mekiki](https://github.com/sahenjp/mekiki) | Merging formal-proof statistical and spreadsheet checks in `paper_check.py` | Runs all seven deterministic checks with the Python standard library alone |
 | `playwright` (Python package and Chromium) | Running `access.py` with an institutional-SSO dedicated browser (optional opt-in) | Skips the browser route and runs with free OA, official TDM APIs, or `biblio.py queue` + manual `inbox/` ingestion |
 
 `chain.py`, which follows citations, uses the [OpenAlex](https://openalex.org/) API, and no API key is needed.
@@ -274,6 +277,7 @@ bibliography.ris     RIS bibliography export (biblio.py export)
 prisma-s.md          PRISMA-S 16-item search log (biblio.py prisma; also writes prisma-s.json)
 paywall-queue.json   queue of unfetched paywalled papers (biblio.py queue; also writes inbox/*.meta.json templates)
 access-config.json   per-topic opt-in access config (access.py init-config; fail-closed by default)
+paper-checks.json    deterministic paper data integrity check records (paper_check.py)
 digest.json          explanation for the detailed report
 digest.html          detailed report (explanations at Lv1 to Lv3, plus the full search record)
 view.html            single-topic editorial insight report (oversized audit trail split to view-audit.html)

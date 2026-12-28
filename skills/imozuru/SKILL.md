@@ -32,28 +32,21 @@ imozuru は知らない分野を言葉を知らないところから原文まで
 - Gear 2→3: 飽和プローブが停止候補で収束し独立一次根拠が2系統以上ある状態で、統合依頼（`--insight-requested`）・照合済み反証・2系列以上の測定のいずれかがあれば確認待ちせず自動昇格する（収集だけで止めたいときは `init --no-auto-gear3`）。明示依頼・承認でも昇格可。
 - 自動昇格は1回1段までで、未収束のまま予算天井に着いたときは昇格せず未解決論点を記して止める。
 
-Gear 1 の間は `frontier.json` を作らず、昇格判定時に `scripts/frontier.py` を呼ぶ。
-
-```bash
-python3 "<このスキルのフォルダ>/scripts/frontier.py" init <topic_dir> --question "<問い>" --gear 1 --issues-json '[{"id":"I1","question":"<論点>"}]'
-python3 "<このスキルのフォルダ>/scripts/frontier.py" issue <topic_dir> --id I1 --needs-freshness
-python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_dir> [--insight-requested | --user-approved]
-```
+Gear 1 の間は `frontier.json` を作らず、昇格判定時に `scripts/frontier.py`（手順は `references/gear2.md`）を呼ぶ。
 
 ## 保存先（4層）
 
-既定の保存先は `~/research/<話題>/`（英小文字とハイフン）で、変更可否で4層に分ける。
+既定の保存先は `~/research/<話題>/` で、変更可否により4層に分ける。
 
-- 層1（不変の原文） `sources/`・`fetch-log.jsonl`（取得正本）・`corpus.jsonl`（索引）。要約は置かない。
-- 層2（可変の探索・台帳） `map.md`・`log.md`・`frontier.json`・`jobs/`（Gear 2）・`ledger/`（Gear 3）。
-- 層3（原稿） `article.md`（Gear 3 の標準 Markdown 原稿）。
-- 層4（出力・監視） `extracts.json`・`digest.json`・`report.html`・`digest.html`・`queries.jsonl`・`view.html`（`report.html`・`digest.html`・`insight.html` は上書きしない）・`watch.tsv`・`watch/`・`watch-premises.jsonl`。
+- 層1（不変の原文） `sources/`・`fetch-log.jsonl`・`corpus.jsonl`。要約は置かない。
+- 層2（探索・台帳） `map.md`・`log.md`・`frontier.json`・`jobs/`・`ledger/`・`paper-checks.json`。
+- 層3（原稿） `article.md`（Gear 3）。
+- 層4（出力・監視） `extracts.json`・`digest.json`・`report.html`・`digest.html`・`queries.jsonl`・`view.html`・`watch.tsv`・`watch/`・`watch-premises.jsonl`。
 
 ## Gear 1 の手順
 
-調査を始める前に `references/gear1.md` と探索ルート6問の `references/search-routes.md` を読む（海外言語は `references/multilingual.md` を読む）。
-流れは「0. 問いと論点を `map.md` に書く → 1. 検索役2本（別 `route`）で地図作成 → 2. 引用・著者でたどり `fetch.py`（`--origin`・`--published`）で保存、`deadends` を引き継ぐ → 3. 論点充足・飽和・予算天井で止める（空振りは飽和外） → 4. `references/output-formats.md` に沿って引用照合し渡す」。
-すでに集めた原文からの洞察・横断統合・`shelf.json` 知識の地図は相棒 `imogui` から確認待ちなしで開始できる。
+開始前に `references/gear1.md` と `references/search-routes.md` を読む（海外言語は `references/multilingual.md` を読む）。
+`map.md` 作成 → 別 `route` 検索役2本 → `fetch.py`（`--origin`・`--published`）保存と `deadends` 引き継ぎ → 充足・飽和・天井で停止（空振りは飽和外） → `references/output-formats.md` に沿い照合する。集めた原文の統合は `imogui` で即開始できる。
 
 ## 見張る（watch）
 
@@ -62,15 +55,11 @@ python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_d
 
 ## ツール
 
-スクリプトは Python 3.10 以上の標準ライブラリだけで動き、Windows では例の `python3` を `python` と読み替える（標準出力・標準エラーは UTF-8 固定）。詳細仕様は `references/tools.md` にある。
+全引数は `references/tools.md` を参照（Python 3.10+ 標準ライブラリ・Windows は `python`・出力 UTF-8 固定）。
 
-- `scripts/fetch.py <sources_dir> <name> <url> [--no-fallback] [--wayback] [--origin <URL|不明>] [--published <YYYY[-MM[-DD]]|不明>]`: 取得と本物検査（`--wayback` は 404・410 時の保存コピー取得）。
-- `scripts/ingest.py <sources_dir> (--file <path> [--name <名>] [--url <URL>] [--origin <URL|不明>] [--published <日付|不明>] | --inbox <dir>) [--short-ok]`: 保存資料の検証付き取り込み。
-- `scripts/report.py <topic_dir> [--check]`・`scripts/digest.py <topic_dir> [--check]`: 引用照合と HTML 生成。`digest.py add` で検索結果を `queries.jsonl` へ追加。
-- `scripts/dashboard.py [research_dir] [--bundle <dir>]`・`scripts/watch.py add|list|check`・`scripts/chain.py find|refs|cites|author [--log <topic_dir> --round N]`。
-- `scripts/scholar.py search|catalog|search-url`・`scripts/biblio.py export|prisma|queue|route`: 学術DB横断検索・大学図書館DBカタログ・取得ルート計画・BibTeX/RIS・PRISMA-S記録・未取得キュー生成（詳細は `references/tools.md`）。
-
-Gear 2・3 の各スクリプト（`corpus.py`・`jobs.py`・`frontier.py`・`ledger.py`・`article.py`・`experiment.py`・`audit.py`・`view.py`・`adapter.py`・`premises_watch.py`）は昇格時に読む `gear2.md`・`gear3.md` に記載。
+- 取得・照合・監視: `scripts/fetch.py`（`--wayback`・`--origin`・`--published`）・`scripts/ingest.py`・`scripts/report.py`・`scripts/digest.py`・`scripts/dashboard.py`・`scripts/watch.py`・`scripts/chain.py`。
+- 学術検索・論文データ整合性: `scripts/scholar.py`・`scripts/biblio.py`・`scripts/access.py`・`scripts/paper_check.py`。論文を根拠にするときは `references/paper-check.md` を読み、`paper_check.py` で数値・撤回を検査して必須欄 `データ整合性` を出す。
+- Gear 2・3 スクリプト群は昇格時に読む `gear2.md`・`gear3.md` に記載。
 
 ## 境界
 

@@ -227,7 +227,7 @@ class ImozuruProvenanceAndRouteContractTest(unittest.TestCase):
         supported = {
             "fetch.py": {"--no-fallback", "--wayback", *self.fetch._VALUE_OPTIONS},
             "ingest.py": set(re.findall(r"--[a-z][a-z-]*", ingest_help)) - {"--help"},
-            "digest.py": {"--round", "--by", "--check"},
+            "digest.py": {"--round", "--by", "--check", "--strict-paper-check"},
         }
         checked = 0
         for name, text in self.docs.items():
@@ -544,7 +544,7 @@ class ProgressiveDisclosureAndV4DocsTest(unittest.TestCase):
 
     def test_python_cli_scripts_keep_the_executable_bit(self) -> None:
         import os
-        for name in (*V4_SCRIPTS, "fetch", "ingest", "chain"):
+        for name in (*V4_SCRIPTS, "fetch", "ingest", "chain", "paper_check"):
             path = IMOZURU_DIR / "scripts" / f"{name}.py"
             self.assertTrue(os.access(path, os.X_OK), f"{path.name} の実行ビットが無い")
 
