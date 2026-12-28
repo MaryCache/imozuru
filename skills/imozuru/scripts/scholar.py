@@ -6,6 +6,9 @@
 CiNii Research）の横断検索と決定論的重複除去を受け持つ。
 
 使い方:
+    scholar.py catalog [--query TEXT] [--route ROUTE] [--route-hint HINT]
+                       [--platforms] [--limit N] [--json]
+    scholar.py search-url --platform NAME --query TEXT [--plain]
     scholar.py search <query> [--db openalex,crossref,pubmed,s2,arxiv,jstage,cinii | --preset bio|neuro|humanities|ja|all]
                       [--year-from YYYY] [--year-to YYYY] [--limit N] [--oa-only]
                       [--topic <topic_dir>] [--log --round N [--route R1]]
@@ -2627,6 +2630,27 @@ def _build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    p_cat = sub.add_parser("catalog", help="大学図書館DBカタログ（426件）と出版社プラットフォーム表を一覧・検索する（通信しない）",
+                           allow_abbrev=False)
+    p_cat.add_argument("--query")
+    p_cat.add_argument("--route", choices=_core.ROUTE_TYPES)
+    p_cat.add_argument("--route-hint",
+                       choices=("oa_free", "official_api_possible",
+                                "institutional_browser", "manual_only",
+                                "non_article"))
+    p_cat.add_argument("--platforms", action="store_true",
+                       help="426 件カタログではなくプラットフォーム表を出す")
+    p_cat.add_argument("--institution-profile", help="機関プロファイル JSON（未指定時は環境変数 IMOZURU_INSTITUTION_PROFILE_FILE）")
+    p_cat.add_argument("--institution", help="機関プロファイル id（複数ある場合の選択）")
+    p_cat.add_argument("--limit", type=int, default=0, help="表示件数の上限（0 は無制限）")
+    p_cat.add_argument("--json", action="store_true")
+    p_surl = sub.add_parser("search-url", help="プラットフォーム検索 URL を作る（通信しない）",
+                            allow_abbrev=False)
+    p_surl.add_argument("--platform", required=True)
+    p_surl.add_argument("--query", required=True)
+    p_surl.add_argument("--institution-profile", help="機関プロファイル JSON")
+    p_surl.add_argument("--institution", help="機関プロファイル id")
+    p_surl.add_argument("--plain", action="store_true", help="URL だけを出す")
     sp = sub.add_parser("search", help="キーワードで学術DBを横断検索する", allow_abbrev=False)
     sp.add_argument("query", nargs="+", help="検索式（複数語は空白で結合）")
     db_group = sp.add_mutually_exclusive_group()
@@ -2665,9 +2689,111 @@ def _format_tsv_summary(report: SearchReport) -> str:
     return "\n".join(lines)
 
 
+
+def _catalog_main(args: argparse.Namespace) -> int:
+    """catalog / search-url: 通信しない発見側の補助（_core のプラットフォーム表）。"""
+    try:
+        profile = _core.load_institution_profile(args.institution_profile, args.institution)
+    except _core.Reject as exc:
+        print(json.dumps(_core.unsupported_plan(str(exc)), ensure_ascii=False, indent=2))
+        return _core.ROUTE_EXIT_UNSUPPORTED
+    if args.command == "catalog":
+        if args.platforms:
+            rows = _core.platform_catalog_search(args.query, args.route, profile)
+            shown = rows[:args.limit] if args.limit > 0 else rows
+            if args.json:
+                print(json.dumps({
+                    "schema_version": _core.ROUTE_SCHEMA_VERSION,
+                    "tool": "scholar.py catalog",
+                    "count": len(shown),
+                    "platforms": [_core.platform_dict(p) for p in shown],
+                    "catalog_total": len(_core.profile_catalog_entries(profile)) if profile else len(_core.load_catalog()),
+                    "institution": _core.profile_summary(profile),
+                    "publisher_routes_total": len(_core.load_publisher_routes()),
+                    "boundaries": _core.BOUNDARIES,
+                }, ensure_ascii=False, indent=2))
+            else:
+                for plat in shown:
+                    print(f"{plat.id}\t{plat.primary_route}\t{plat.kind}\t{plat.name}")
+            return 0
+        entries = _core.catalog_search(args.query, args.route, args.route_hint, profile)
+        shown_e = entries[:args.limit] if args.limit > 0 else entries
+        if args.json:
+            print(json.dumps({
+                "schema_version": _core.ROUTE_SCHEMA_VERSION,
+                "tool": "scholar.py catalog",
+                "count": len(entries),
+                "total": len(_core.profile_catalog_entries(profile)) if profile else len(_core.load_catalog()),
+                "institution": _core.profile_summary(profile),
+                "entries": shown_e,
+                "platforms": [_core.platform_dict(p) for p in
+                              _core.platform_catalog_search(args.query, args.route, profile)],
+                "publisher_routes_total": len(_core.load_publisher_routes()),
+                "boundaries": _core.BOUNDARIES,
+            }, ensure_ascii=False, indent=2))
+        else:
+            for e in shown_e:
+                print(f"{e.get('title')}\t{e.get('route_hint')}\t{e.get('platform') or ''}")
+        return 0
+    # search-url
+    platform = _core.find_platform_by_name(args.platform)
+    entry = None
+    if platform is None:
+        entry = _core.find_catalog_entry(args.platform, profile)
+        if entry is not None:
+            platform = _core.platform_for_catalog_entry(entry)
+    try:
+        query = _core._clean_text(args.query, "--query")
+    except _core.Reject as exc:
+        print(json.dumps(_core.unsupported_plan(str(exc)), ensure_ascii=False, indent=2))
+        return _core.ROUTE_EXIT_UNSUPPORTED
+    if platform is None:
+        print(json.dumps({"platform": None, "query": query, "url": None,
+                          "supported": False,
+                          "warnings": [f"プラットフォーム {args.platform!r} は"
+                                       "カタログにありません。scholar.py catalog で確認してください。"]},
+                         ensure_ascii=False, indent=2))
+        return _core.ROUTE_EXIT_UNSUPPORTED
+    _ids = _core.profile_platform_ids(profile)
+    if _ids is not None and platform.id not in _ids:
+        print(json.dumps({"platform": _core.platform_dict(platform), "query": query, "url": None,
+                          "supported": False, "institution": _core.profile_summary(profile),
+                          "warnings": [f"{platform.name} は機関プロファイル {profile['id']!r} の利用可能系統に含まれていません。"]},
+                         ensure_ascii=False, indent=2))
+        return _core.ROUTE_EXIT_UNSUPPORTED
+    if query is None:
+        print(json.dumps(_core.unsupported_plan("--query が空です"), ensure_ascii=False, indent=2))
+        return _core.ROUTE_EXIT_UNSUPPORTED
+    if entry is None:
+        cand = _core.find_catalog_entry(args.platform, profile)
+        if cand is not None and _core._norm_key(str(cand.get('title') or '')) == _core._norm_key(args.platform):
+            entry = cand
+    url = _core.search_url_for(platform, entry, query)
+    if args.plain and url:
+        print(url)
+        return 0
+    print(json.dumps({
+        "platform": _core.platform_dict(platform),
+        "query": query,
+        "url": url,
+        "home_url": platform.home_url,
+        "supported": url is not None,
+        "institution": _core.profile_summary(profile),
+        "entry_url": (entry or {}).get("entry_url") if entry else None,
+        "warnings": ([] if url else
+                     ["安定した検索ディープリンクが無いため、大学図書館データベース一覧"
+                      "から入って手で検索してください。"]),
+        "boundaries": _core.BOUNDARIES,
+    }, ensure_ascii=False, indent=2))
+    return 0 if url else _core.ROUTE_EXIT_UNSUPPORTED
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.command in ("catalog", "search-url"):
+        return _catalog_main(args)
 
     if args.year_from is not None and args.year_to is not None and args.year_from > args.year_to:
         parser.error("--year-from は --year-to 以下の西暦にする")
@@ -2721,5 +2847,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())

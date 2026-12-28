@@ -184,7 +184,7 @@ ln -s ~/src/imozuru/skills/imozuru ~/.agents/skills/imozuru
 ln -s ~/src/imozuru/skills/imogui ~/.agents/skills/imogui
 ```
 
-On Windows (PowerShell), replace `<clone-path>` with the absolute path to your clone.
+On Windows (PowerShell), replace `<clone-path>` with the absolute path to your clone. On Windows, read `python3` in the examples as `python` (by default `python3` is taken by the Microsoft Store shim and does not start). Generated next-step commands use the platform notation, and standard output is fixed to UTF-8.
 Creating a junction does not require administrator rights.
 
 ```powershell

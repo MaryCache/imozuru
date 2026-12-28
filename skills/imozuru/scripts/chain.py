@@ -301,6 +301,7 @@ def log(topic: str, round_: int, cmd: str, key: str, works: list[dict]) -> None:
 
 
 if __name__ == "__main__":
+    _core.ensure_utf8_stdio()
     try:
         sys.exit(main())
     except (OSError, ValueError) as e:  # 接続の失敗・HTTP のエラー・壊れた JSON を1行で返す

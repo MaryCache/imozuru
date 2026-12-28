@@ -1,6 +1,6 @@
 # 道具の詳細仕様とフォールバック手順
 
-スクリプトは Python 3.10 以上の標準ライブラリだけで動く。外部コマンドはあれば使う。
+スクリプトは Python 3.10 以上の標準ライブラリだけで動く。外部コマンドはあれば使う。Windowsでは例の `python3` を `python` と読み替える（既定では `python3` がMicrosoft Storeのシムに取られて起動しない）。生成される次手順コマンドはプラットフォーム表記になる。標準出力はUTF-8固定。
 
 ## 目次
 
@@ -89,6 +89,33 @@
   - `IMOZURU_S2_API_KEY`: Semantic Scholar の `x-api-key` ヘッダ用キー。
   - `IMOZURU_CINII_APPID`: CiNii Research OpenSearch v2 の無料アプリケーション ID。未設定時は通信前に `skipped_no_appid` としてスキップし、申請不要の J-STAGE・Crossref・OpenAlex 等で検索を継続する。
 - J-STAGE WebAPI 規約遵守: JST の規約（取得生データの24時間超保存禁止・商業利用時の事前申請）に従い、API の生応答 XML キャッシュは一切ディスクへ保存しない。商業目的で利用する場合はユーザー自身が JST へ事前申請を行う。
+- 大学図書館DBカタログ（通信しない発見補助）: `scripts/scholar.py catalog [--query TEXT] [--route ROUTE] [--route-hint HINT] [--platforms] [--limit N] [--json]` は、大学図書館データベース一覧の426件（`references/db-catalog.json`。内訳は機関ブラウザ140・無料公開25・公式API候補6・手動のみ4・非論文251）と、出版社・プラットフォーム112系統の表（`--platforms`、経路データ34件は `references/publisher-routes.json`）。426件すべてに系統対応付け（`platform_family`）・経路（機関ブラウザ106・無料公開56・手動256・未対応8）・本文経路・理由が付いており、系統には検索URL・本文URL・PDF URLテンプレートと検証状態（verified_official／verified_observed／unverified）が付く。manual-only系統にはPDFテンプレートを持たせないを検索する。契約有無は保証しない。`scripts/scholar.py search-url --platform NAME --query TEXT [--plain]` はユーザーのブラウザ用の検索URLを作るだけで開かない。安定したディープリンクが無いDB（Web of Science、Scopus、Gale、国内新聞DB等）は `supported: false`（終了コード3）を返し、一覧または入口URLから入って手で検索する。機関プロキシ経由URLはユーザーが設定する `IMOZURU_PROXY_TEMPLATE`（例 `https://ezproxy.example.ac.jp/login?url={url_encoded}`）で組み立て、特定機関のドメインはコードに埋め込まない。
+- 機関プロファイル（所属に依存しない DB 設定）: カタログ426件・112系統は「どの機関でも使える DB の辞書」であり、自分の機関で契約している範囲は利用者が JSON で定義する。`scholar.py catalog` / `search-url`、`biblio.py route`、`access.py status` / `fetch` は `--institution-profile FILE [--institution ID]`（または環境変数 `IMOZURU_INSTITUTION_PROFILE_FILE` と `IMOZURU_INSTITUTION_ID`）で機関を指定でき、指定時はその機関で利用可能な DB・系統だけを対象に経路を返す（含まれない系統は機関経路・公式 TDM 段を作らず、無料 OA と手動 inbox のみ。`access.py fetch` は `not_at_institution` としてキューへ残す）。未指定時は従来どおり全426件・112系統。複数機関は `profiles` 配列に並べ、`default` か `--institution` で切り替える。自分の機関の DB リストから作る手順: (1) 図書館のデータベース一覧で契約 DB を確認する、(2) `scholar.py catalog --platforms --json` で系統 id を引いて `platforms` に列挙するか、カタログ題名を `databases` に列挙する（題名に `entry_url` を付けると入口 URL を上書きできる。`entry_url_overrides` でも可）、(3) カタログに無い DB は `custom_databases` に `{title, platform_family, entry_url}` で追加する、(4) プロキシは図書館案内の形式で `proxy_template` に書く（EZproxy は `https://ezproxy.example.org/login?url={url_encoded}`、OpenAthens は `https://go.openathens.net/redirector/example.org?url={url_encoded}` の形。`{url}` はそのまま、`{url_encoded}` は符号化して入る）。`databases` / `platforms` のどちらも書かなければプロキシだけの設定として全件が対象になる。manual-only 分類はプロファイルで弱められない（独自 DB で `manual_only: false` にしても系統が manual-only なら手動のみ）。サンプル（架空の機関・プレースホルダのみ）:
+
+  ```json
+  {
+    "default": "my-library",
+    "profiles": [
+      {
+        "id": "my-library",
+        "name": "My Library",
+        "proxy_template": "https://ezproxy.example.org/login?url={url_encoded}",
+        "platforms": ["ebscohost", "proquest", "web_of_science"],
+        "databases": [
+          {"title": "ACM Digital Library", "entry_url": "https://example.org/db/acm"}
+        ],
+        "custom_databases": [
+          {"title": "Example Local Database", "platform_family": "gale",
+           "entry_url": "https://example.org/custom-db"}
+        ],
+        "entry_url_overrides": {"JSTOR": "https://example.org/db/jstor"}
+      },
+      {"id": "other-library", "name": "Other Library",
+       "proxy_template": "https://go.openathens.net/redirector/example.org?url={url_encoded}",
+       "platforms": ["scopus"]}
+    ]
+  }
+  ```
 - 秘密マスク: URL クエリ内の `api_key`・`appid` 等は記録・エラー出力前に `_core.redact_secret_url()` で `[REDACTED]` に置換される。
 
 ---
@@ -98,6 +125,9 @@
 - `scripts/biblio.py export <topic_dir> [--format bib|ris|both] [--scope saved|candidates] [--out-dir <dir>] [--json]`: 外部通信を一切行わず、`bibliography.bib` と `bibliography.ris` を TeX コマンド注入・RIS 改行タグ注入を無害化した UTF-8 で出力する。
 - `scripts/biblio.py prisma <topic_dir> [--now ISO] [--json]`: 正本ログ（`queries.jsonl`・`candidates.jsonl`・`fetch-log.jsonl`・`sources/`）から PRISMA-S 16項目準拠の `prisma-s.json` と `prisma-s.md` を機械集計し、件数恒等式（DB生ヒット合計 − 重複除去数 ＝ DBユニーク候補数）を自己検査する。
 - `scripts/biblio.py queue <topic_dir> [--proxy-template URL_TPL] [--now ISO] [--json]`: 未取得の有料壁・失敗文献を `paywall-queue.json` にまとめ、`<topic_dir>/inbox/<stem>.meta.json` 雛形を出力する。機関プロキシ（`IMOZURU_PROXY_TEMPLATE` または `--proxy-template`、例 `https://ezproxy.example.ac.jp/login?url={url_encoded}`）の URL はローカル閲覧用の `paywall-queue.json` にのみ記録し、`.meta.json`・`fetch-log.jsonl`・`.bib`/`.ris`・`prisma-s.md` には正規 DOI URL のみを残すため所属機関ドメインが公開成果物へ漏れない。
+
+- `scripts/biblio.py route [--doi DOI] [--url URL] [--title TITLE] [--db NAME] [--oa-url URL ...] [--topic-dir DIR] [--name NAME] [--write-queue] [--now ISO]`: DOI・URL・題名・DB名（426件カタログ題名の完全一致・部分一致も可）から取得ルート計画JSONを作る（通信しない）。`steps` は原則 無料OA（`fetch.py`）→ 公式TDM（`access.py`）→ 機関ブラウザ（`access.py`）→ 手動inbox（`ingest.py`）の順で、各段にコマンドと `requires_user_opt_in` が付く。`env_vars` は有無だけを示し値は出さない。`queue_item` の `proxy_url` は機関プロファイル（または `IMOZURU_PROXY_TEMPLATE`）設定時のみ入り、manual-only では常に入らない。`--write-queue` で `paywall-queue.json` へ冪等追記し `.meta.json` 雛形を作る。対応外・境界拒否（海賊版ホスト、内側宛先、認証情報入りURL等）は終了コード3で `route_type: "unsupported"` のJSONを出す。`biblio.py queue` の各項目にも `route_type`・`platform_id`・`manual_only` が付き、manual-only 項目には機関プロキシURLを入れない。
+- プラットフォームと主経路: 公式TDMは Elsevier/ScienceDirect、Springer Nature、Wiley とそのインプリント Nature・Cell Press のみ（`publisher_tdm`）。SAGE、IEEE Xplore、ACM DL、RSC、APS、BMJ、EBSCOhost、ProQuest、JSTOR、Web of Science、Scopus は機関ブラウザ（`institutional_browser`）。Taylor & Francis、Oxford Academic、Cambridge Core、ACS、IOP、AIP、Science/AAAS、NEJM、Gale と国内契約DB（日経テレコン、朝日新聞クロスサーチ、ヨミダス、毎索、メディカルオンライン、医中誌Web、JDreamIII）は manual-only（`manual_inbox`）で、公式APIが無いか自動取得・系統的ダウンロード・AI利用が規約で制限されるため自動取得経路を作らず、OA版取得と手動保存のみ。PubMed/PMC、CiNii、J-STAGE、arXiv、PNAS は `oa_fetch`。索引・集約DBは本文を持たないため、DOIを特定して `route --doi` で出版社経路へ回し直す。SAGE・Oxford の本文AI利用は別途ライセンス・明示許可が要る旨、IEEE 公式APIの全文はOA分のみである旨が計画の `warnings` に出る。
 
 ---
 
@@ -115,6 +145,7 @@
    - `scripts/access.py login [--url URL] [--profile NAME] [--profile-dir DIR]`: OS のユーザー専用状態領域（`<state_root>/imozuru/browser-profiles/<name>`、環境変数 `IMOZURU_BROWSER_PROFILE_DIR` 指定時も `default` を含め `<base>/<name>` に統一。POSIX は `0700` と所有者一致を検証、Windows は `icacls` 本人限定 ACL、`<research_dir>`・トピック・リポジトリ内パスは拒否）で可視ブラウザを起動し、作成時に識別印 `.imozuru-browser-profile` を配置する。既定の `--profile default` で学認（GakuNin）・Shibboleth・OpenAthens 等の SSO セッションを出版社横断で共有でき、複数所属を使い分ける場合のみ `--profile <name>`（`[A-Za-z0-9_-]{1,32}`）で切り替える。セッション破棄は `scripts/access.py logout [--profile NAME]` で権限・所有者・識別印を全検証した上で物理削除できる（同一 OS ユーザー権限で動くマルウェアからは OS 境界上防御できない点に留意する）。
    - `scripts/access.py fetch <topic_dir> (--doi DOI [--name NAME] | --url URL [--name NAME] | --from-queue) [--no-browser] [--max-items N] [--profile NAME] [--profile-dir DIR] [--json]`
    - 安全境界とリダイレクト・記録防御: Playwright は Pipe 接続＋`chromium_sandbox=True`＋`service_workers="block"` を強制し、`--remote-debugging-port` と `--no-sandbox` フォールバックは絶対に行わない。コンテキスト生成時に WebSocket 遮断（`route_web_socket`）を張り、ページ遷移・通信は `_route_interceptor` が永続許可キャッシュを使わず毎回 DNS 解決を検査した上で `route.fetch(max_redirects=0)` により `3xx` の `Location` を解決・検証し、安全な場合のみ `route.fulfill(response=resp)` で返して全 hop を検査する（`route.fetch` 例外時や不正宛先は即 `route.abort()`）。`fetch_pdf` も `max_redirects=0` で最大8 hop を自前追跡し、オリジン変化時に `Referer` と認証系ヘッダを剥離し、着地後・保存前に `final_url` を再検査する。なお、ブラウザ側の実際の通信先解決（Chromium 自身の DNS 解決）と Python 側の事前 DNS 解決検査の間には原理上の TOCTOU 差が残り得るため、OS サンドボックス・プロファイル隔離・全 hop 検査を併用する。
+   - 出版社分類の強制: `fetch` は無料OA段の後、プラットフォーム表（`_core.py`）で manual-only と分類された出版社・ホストへのTDM／機関ブラウザ取得を拒否し、キューへ `manual_only` 理由で残す（全件が manual-only なら終了コード3）。SAGE・Oxford のAI利用警告と IEEE のOA限定注記は結果の `warnings` に付く。`status --json` の `platform_routes` は系統ごとの主経路・manual-only・TDM環境変数の有無（真偽値のみ）・警告を示す。
    - メタデータ回収・停止制御・非漏洩: 着地ページの `citation_*`・Dublin Core・JSON-LD から DOI 完全一致を検証して論文誌情報を `candidates.jsonl` へ回収し（汎用 `pdf_links` フォールバック時は抽出本文中の要求 DOI 一致も検査）、1実行上限（既定10・最大25）と同一ドメイン・DOI プレフィックス単位学習ホストの 8〜15 秒待機を守る。CAPTCHA・SSO ログイン切れ検知時は出版社対応表の有無に関わらず同一実行ループを即停止（`break`・終了コード 3）する。また、DOI 非含有のプロキシ URL は `fetch-log.jsonl` / `candidates.jsonl` で「不明」扱い（着地 DOI 取得時のみ昇格）とし、`resolved_url` からはクエリ・フラグメントおよびプロキシ・IdP・一時 CDN ホストを除去する。Playwright 未導入・GUI 不在・サンドボックス起動不可・契約外（`not_entitled`）時は `biblio.py queue` → `<topic_dir>/inbox/` 手動保存 → `scripts/ingest.py <sources_dir> --inbox <inbox_dir> --move-processed` へ縮退する。
 
 ---

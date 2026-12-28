@@ -8,6 +8,8 @@
     biblio.py export <topic_dir> [--format bib|ris|both] [--scope saved|candidates] [--out-dir <dir>] [--json]
     biblio.py prisma <topic_dir> [--now ISO] [--json]
     biblio.py queue  <topic_dir> [--proxy-template URL_TPL] [--overwrite-meta] [--now ISO] [--json]
+    biblio.py route  [--doi DOI] [--url URL] [--title TITLE] [--db NAME] [--oa-url URL ...]
+                     [--topic-dir DIR] [--name NAME] [--write-queue] [--now ISO]
 """
 
 from __future__ import annotations
@@ -1190,6 +1192,8 @@ def build_paywall_queue(
         _write_sidecar_meta(sidecar_path, sidecar_payload, overwrite=overwrite_meta)
 
         pub_hint = cand.get("publisher_hint") or _core.publisher_hint(doi, canonical_url)
+        route_plat = _core.find_platform_by_doi(doi) or _core.find_platform_by_host(
+            urllib.parse.urlsplit(canonical_url).hostname or "")
         queue_items.append({
             "work_key": work_key,
             "expected_name": expected_name,
@@ -1204,7 +1208,10 @@ def build_paywall_queue(
             "doi": doi,
             "canonical_url": canonical_url,
             "publisher_hint": pub_hint,
-            "proxy_url": proxy_url,
+            "route_type": route_plat.primary_route if route_plat else None,
+            "platform_id": route_plat.id if route_plat else None,
+            "manual_only": bool(route_plat and route_plat.manual_only),
+            "proxy_url": None if (route_plat and route_plat.manual_only) else proxy_url,
             "last_fail_reason": last_fail,
             "status": "pending",
         })
@@ -1256,6 +1263,12 @@ def build_paywall_queue(
                 "doi": doi,
                 "canonical_url": canonical_url,
                 "publisher_hint": _core.publisher_hint(doi, canonical_url),
+                "route_type": (_core.find_platform_by_doi(doi).primary_route
+                               if _core.find_platform_by_doi(doi) else None),
+                "platform_id": (_core.find_platform_by_doi(doi).id
+                                if _core.find_platform_by_doi(doi) else None),
+                "manual_only": bool(_core.find_platform_by_doi(doi)
+                                    and _core.find_platform_by_doi(doi).manual_only),
                 "proxy_url": proxy_url,
                 "last_fail_reason": fail_reason_by_ukey[uk],
                 "status": "pending",
@@ -1266,7 +1279,7 @@ def build_paywall_queue(
         "generated_at": generated_at,
         "inbox_dir": INBOX_DIR_NAME,
         "ingest_command": (
-            f"python3 skills/imozuru/scripts/ingest.py {topic}/sources "
+            f"{_core.python_command()} skills/imozuru/scripts/ingest.py {topic}/sources "
             f"--inbox {topic}/inbox --move-processed"
         ),
         "items": queue_items,
@@ -1274,6 +1287,73 @@ def build_paywall_queue(
     queue_path = real_topic / PAYWALL_QUEUE_FILE
     _core.atomic_write_json(queue_path, payload)
     return payload
+
+
+
+def write_route_queue_item(topic_dir: str, plan: dict[str, object],
+                           now: str | None = None) -> dict[str, object]:
+    """route 計画の queue_item を paywall-queue.json へ冪等に追記し、meta 雛形を作る。"""
+    item = plan.get("queue_item")
+    if not isinstance(item, dict):
+        raise _core.Reject("キューには入れていません。入れる対象がありません（DOI か URL が必要です。manual-only でも DOI/URL があれば手動 inbox 用に入ります）")
+    topic = Path(topic_dir)
+    if topic.is_symlink() or not topic.is_dir():
+        raise _core.Reject("--topic-dir は実在する通常のフォルダを指定してください")
+    real_topic = topic.resolve()
+    queue_path = real_topic / PAYWALL_QUEUE_FILE
+    if queue_path.is_symlink():
+        raise _core.Reject("paywall-queue.json がリンクのため書き込みません")
+    if queue_path.exists():
+        try:
+            data = json.loads(queue_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raise _core.Reject("既存の paywall-queue.json が読めません") from None
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise _core.Reject("既存の paywall-queue.json の構造が不正です")
+    else:
+        data = {
+            "schema_version": SCHEMA_VERSION,
+            "generated_at": now or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "inbox_dir": INBOX_DIR_NAME,
+            "ingest_command": (
+                f"{_core.python_command()} skills/imozuru/scripts/ingest.py {topic_dir}/sources "
+                f"--inbox {topic_dir}/inbox --move-processed"
+            ),
+            "items": [],
+        }
+    items = [x for x in data["items"] if isinstance(x, dict)]
+    already = any(x.get("work_key") == item["work_key"]
+                  or x.get("expected_name") == item["expected_name"] for x in items)
+    if not already:
+        items.append(item)
+        data["items"] = items
+        _core.atomic_write_json(queue_path, data)
+    inbox = real_topic / INBOX_DIR_NAME
+    if inbox.is_symlink():
+        raise _core.Reject("inbox がリンクのため書き込みません")
+    inbox.mkdir(exist_ok=True)
+    meta_path = inbox / f"{item['expected_name']}.meta.json"
+    meta_created = False
+    if not meta_path.exists() and not meta_path.is_symlink():
+        _core.atomic_write_json(meta_path, {
+            "name": item["expected_name"],
+            "url": item["canonical_url"],
+            "origin": item["canonical_url"],
+            "published": "",
+            "short_ok": False,
+        })
+        meta_created = True
+    return {
+        "queue_path": str(queue_path),
+        "queue_note": ("manual-only のため自動取得はしません。キュー項目は手動 inbox 用です。"
+                       if item.get("manual_only") else
+                       "キュー項目を追加しました。" if not already else "既にキューにあります。"),
+        "added": not already,
+        "already_queued": already,
+        "meta_path": str(meta_path),
+        "meta_created": meta_created,
+        "item": item,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1328,11 +1408,49 @@ def _build_parser() -> argparse.ArgumentParser:
     p_que.add_argument("--now", type=_iso_timestamp, default=None, help="生成時刻の固定（ISO 8601）")
     p_que.add_argument("--json", action="store_true", help="paywall-queue.json の内容を標準出力へ出す")
 
+    p_route = sub.add_parser("route", help="DOI/URL/題名/DB から取得ルート計画 JSON を作る（通信しない）",
+                             allow_abbrev=False)
+    p_route.add_argument("--doi")
+    p_route.add_argument("--url")
+    p_route.add_argument("--title")
+    p_route.add_argument("--db", help="DB・プラットフォーム名（例: EBSCOhost）")
+    p_route.add_argument("--oa-url", action="append", default=[],
+                         help="既知の無料 OA URL（複数指定可）")
+    p_route.add_argument("--topic-dir")
+    p_route.add_argument("--name", help="保存名（英小文字・数字・ハイフン）")
+    p_route.add_argument("--write-queue", action="store_true",
+                         help="計画のキュー項目を --topic-dir の paywall-queue.json へ冪等追記する")
+    p_route.add_argument("--institution-profile", help="機関プロファイル JSON（未指定時は環境変数 IMOZURU_INSTITUTION_PROFILE_FILE）")
+    p_route.add_argument("--institution", help="機関プロファイル id（複数ある場合の選択）")
+    p_route.add_argument("--now", type=_iso_timestamp, default=None, help="生成時刻の固定（ISO 8601）")
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    if args.command == "route":
+        try:
+            plan = _core.build_route_plan(
+                doi=args.doi, url=args.url, title=args.title, db=args.db,
+                oa_urls=args.oa_url, topic_dir=args.topic_dir, name=args.name,
+                now=args.now,
+                institution_profile=_core.load_institution_profile(
+                    args.institution_profile, args.institution))
+            if args.write_queue:
+                if not args.topic_dir:
+                    raise _core.Reject("--write-queue には --topic-dir が必要です")
+                result = write_route_queue_item(args.topic_dir, plan, now=args.now)
+                print(json.dumps({"schema_version": SCHEMA_VERSION, "tool": "biblio.py route",
+                                  "route_type": plan["route_type"], **result},
+                                 ensure_ascii=False, indent=2))
+            else:
+                print(json.dumps(plan, ensure_ascii=False, indent=2))
+            return 0
+        except _core.Reject as exc:
+            print(json.dumps(_core.unsupported_plan(str(exc), now=args.now),
+                             ensure_ascii=False, indent=2))
+            return _core.ROUTE_EXIT_UNSUPPORTED
     try:
         if args.command == "export":
             out_dir = args.out_dir.expanduser() if args.out_dir is not None else None
@@ -1375,5 +1493,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())

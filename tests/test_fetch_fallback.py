@@ -25,7 +25,10 @@ def _load(name: str):
     return module
 
 
-fetch = _load("fetch")
+# 既に読み込まれた fetch がある場合はそれを共有します。別実体で sys.modules を
+# 上書きすると、access 等が保持する fetch と例外クラス（UnsafeURL）が別物になり、
+# 後続テストの assertRaises が捕捉できなくなります。
+fetch = sys.modules.get("fetch") or _load("fetch")
 sys.modules["fetch"] = fetch
 ingest = _load("ingest")
 
