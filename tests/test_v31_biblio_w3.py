@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -714,6 +715,277 @@ class PaywallQueueAndIngestRoundTripTests(unittest.TestCase):
                 [],
                 f"{target.name} に未完了マーカーが残っている",
             )
+
+
+
+# --- 取得ルート計画（biblio.py route）とキュー連携 ---
+NOW = "2026-12-25T00:00:00+00:00"
+
+class RouteTests(unittest.TestCase):
+    def plan(self, **kw: object) -> dict:
+        kw.setdefault("topic_dir", "/tmp/research/example")
+        kw.setdefault("now", NOW)
+        return _core.build_route_plan(**kw)  # type: ignore[arg-type]
+
+    def test_sciencedirect_doi_is_tdm_with_oa_first(self) -> None:
+        plan = self.plan(doi="10.1016/j.neuron.2024.01.001",
+                         title="Example neuroscience paper")
+        self.assertEqual(plan["platform"]["id"], "elsevier_sciencedirect")
+        self.assertEqual(plan["platform"]["matched_by"], "doi_prefix")
+        self.assertEqual(plan["route_type"], _core.ROUTE_TDM)
+        self.assertEqual(
+            [s["route_type"] for s in plan["steps"]],
+            [_core.ROUTE_OA, _core.ROUTE_TDM, _core.ROUTE_INST, _core.ROUTE_MANUAL])
+        self.assertIn("fetch.py", plan["next_command"])
+        env = {e["name"]: e for e in plan["env_vars"]}
+        self.assertIn("IMOZURU_ELSEVIER_API_KEY", env)
+        self.assertEqual(env["IMOZURU_ELSEVIER_API_KEY"]["required_for"],
+                         _core.ROUTE_TDM)
+        opt_in = "\n".join(plan["required_user_opt_in"])
+        self.assertIn("--allow-tdm-api --i-accept-terms", opt_in)
+        self.assertIn("--allow-browser-session --i-accept-terms", opt_in)
+        self.assertIn("access.py login", opt_in)
+
+    def test_ieee_doi_is_institutional(self) -> None:
+        plan = self.plan(doi="10.1109/TPAMI.2024.1234567", title="IEEE example")
+        self.assertEqual(plan["platform"]["id"], "ieee_xplore")
+        self.assertEqual(plan["route_type"], _core.ROUTE_INST)
+        self.assertEqual(
+            [s["route_type"] for s in plan["steps"]],
+            [_core.ROUTE_OA, _core.ROUTE_INST, _core.ROUTE_MANUAL])
+        # DOI は小文字化され、canonical URL が先頭候補に入る
+        self.assertEqual(plan["input"]["doi"], "10.1109/tpami.2024.1234567")
+        self.assertEqual(plan["urls_to_try"][0]["url"],
+                         "https://doi.org/10.1109/tpami.2024.1234567")
+
+    def test_jstor_url_is_institutional(self) -> None:
+        plan = self.plan(url="https://www.jstor.org/stable/1234567",
+                         title="JSTOR example")
+        self.assertEqual(plan["platform"]["id"], "jstor")
+        self.assertEqual(plan["platform"]["matched_by"], "url_host")
+        self.assertEqual(plan["route_type"], _core.ROUTE_INST)
+
+    def test_cinii_and_jstage_are_oa(self) -> None:
+        plan = self.plan(url="https://cir.nii.ac.jp/crid/1234567890",
+                         title="CiNii example")
+        self.assertEqual(plan["platform"]["id"], "cinii")
+        self.assertEqual(plan["route_type"], _core.ROUTE_OA)
+        plan = self.plan(
+            url="https://www.jstage.jst.go.jp/article/example/1/1/1_1/_article/-char/ja/",
+            title="J-STAGE example")
+        self.assertEqual(plan["platform"]["id"], "jstage")
+        self.assertEqual(plan["route_type"], _core.ROUTE_OA)
+        self.assertIn("fetch.py", plan["next_command"])
+
+    def test_ebscohost_db_name_with_title(self) -> None:
+        plan = self.plan(db="EBSCOhost", title="brain computer interface")
+        self.assertEqual(plan["platform"]["id"], "ebscohost")
+        self.assertEqual(plan["platform"]["matched_by"], "db")
+        self.assertEqual(plan["route_type"], _core.ROUTE_INST)
+        self.assertIn("search.ebscohost.com", plan["search_url"])
+        self.assertIn("brain%20computer%20interface", plan["search_url"])
+        inst_steps = [s for s in plan["steps"] if s["route_type"] == _core.ROUTE_INST]
+        self.assertEqual(len(inst_steps), 1)
+        self.assertTrue(inst_steps[0]["requires_user_opt_in"])
+        # DOI が無いのでキュー項目は作らない
+        self.assertIsNone(plan["queue_item"])
+
+    def test_domestic_db_is_manual_without_scholar_step(self) -> None:
+        plan = self.plan(db="日経テレコン", title="半導体")
+        self.assertEqual(plan["route_type"], _core.ROUTE_MANUAL)
+        self.assertEqual([s["route_type"] for s in plan["steps"]],
+                         [_core.ROUTE_MANUAL])
+        self.assertIn("ingest.py", plan["next_command"])
+
+    def test_oa_url_overrides_paywalled_publisher(self) -> None:
+        plan = self.plan(
+            doi="10.1016/j.neuron.2024.01.001",
+            oa_urls=["https://pmc.ncbi.nlm.nih.gov/articles/PMC1234567/"])
+        self.assertEqual(plan["route_type"], _core.ROUTE_OA)
+        self.assertEqual(plan["urls_to_try"][0]["purpose"], "oa_full_text")
+        self.assertIn("PMC1234567", plan["next_command"])
+
+    def test_unknown_doi_falls_back_oa_then_institutional(self) -> None:
+        plan = self.plan(doi="10.9999/unknown.1")
+        self.assertIsNone(plan["platform"])
+        self.assertEqual(plan["route_type"], _core.ROUTE_OA)
+        self.assertTrue(plan["warnings"])
+
+    def test_title_only_is_manual_with_scholar_step(self) -> None:
+        plan = self.plan(title="題名だけの例")
+        self.assertEqual(plan["route_type"], _core.ROUTE_MANUAL)
+        self.assertIn("scholar.py", plan["next_command"])
+
+    def test_env_values_are_never_exposed(self) -> None:
+        with mock.patch.dict(os.environ,
+                             {"IMOZURU_ELSEVIER_API_KEY": "SECRET-VALUE-XYZ"}):
+            plan = self.plan(doi="10.1016/j.neuron.2024.01.001")
+        dumped = json.dumps(plan, ensure_ascii=False)
+        self.assertNotIn("SECRET-VALUE-XYZ", dumped)
+        env = {e["name"]: e for e in plan["env_vars"]}
+        self.assertTrue(env["IMOZURU_ELSEVIER_API_KEY"]["present"])
+
+    def test_queue_item_is_biblio_compatible(self) -> None:
+        plan = self.plan(doi="10.1109/TPAMI.2024.1234567", title="IEEE example")
+        item = plan["queue_item"]
+        for key in ("work_key", "expected_name", "expected_files", "sidecar_meta",
+                    "title", "venue", "published", "doi", "canonical_url",
+                    "publisher_hint", "proxy_url", "last_fail_reason", "status"):
+            self.assertIn(key, item)
+        self.assertEqual(item["status"], "pending")
+        self.assertIsNone(item["proxy_url"])
+        self.assertEqual(item["expected_files"],
+                         ["inbox/ieee-example.pdf", "inbox/ieee-example.html"])
+
+
+class RejectTests(unittest.TestCase):
+    def test_pirate_host_rejected(self) -> None:
+        with self.assertRaises(_core.Reject):
+            _core.build_route_plan(url="https://sci-hub.se/10.1016/j.neuron.2024.01.001")
+
+    def test_private_and_credential_urls_rejected(self) -> None:
+        for bad in ("http://127.0.0.1:8000/paper.pdf",
+                    "https://192.168.1.10/paper.pdf",
+                    "https://user:pass@example.com/paper.pdf",
+                    "file:///etc/passwd",
+                    "https://localhost/paper.pdf"):
+            with self.assertRaises(_core.Reject, msg=bad):
+                _core.build_route_plan(url=bad)
+
+    def test_bad_doi_and_empty_input_rejected(self) -> None:
+        with self.assertRaises(_core.Reject):
+            _core.build_route_plan(doi="not-a-doi")
+        with self.assertRaises(_core.Reject):
+            _core.build_route_plan()
+
+    def test_bidi_control_characters_rejected(self) -> None:
+        with self.assertRaises(_core.Reject):
+            _core.build_route_plan(title="evil\u202etitle", doi="10.1109/x.1")
+
+
+class QueueWriteTests(unittest.TestCase):
+    def test_write_is_idempotent_and_creates_meta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            topic = Path(tmp) / "topic"
+            topic.mkdir()
+            plan = _core.build_route_plan(
+                doi="10.1109/TPAMI.2024.1234567", title="IEEE example",
+                topic_dir=str(topic), now=NOW)
+            first = biblio.write_route_queue_item(str(topic), plan, now=NOW)
+            self.assertTrue(first["added"])
+            self.assertTrue(first["meta_created"])
+            second = biblio.write_route_queue_item(str(topic), plan, now=NOW)
+            self.assertFalse(second["added"])
+            self.assertTrue(second["already_queued"])
+            self.assertFalse(second["meta_created"])
+
+            data = json.loads((topic / "paywall-queue.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["schema_version"], 1)
+            self.assertEqual(len(data["items"]), 1)
+            self.assertIn("ingest.py", data["ingest_command"])
+            meta = json.loads(
+                (topic / "inbox" / "ieee-example.meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["url"],
+                             "https://doi.org/10.1109/tpami.2024.1234567")
+            self.assertNotIn("proxy", json.dumps(meta))
+
+    def test_write_refuses_missing_topic_and_symlink_queue(self) -> None:
+        plan = _core.build_route_plan(doi="10.1109/x.2024.1", now=NOW)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(biblio._core.Reject):
+                biblio.write_route_queue_item(str(Path(tmp) / "missing"), plan, now=NOW)
+            topic = Path(tmp) / "topic"
+            topic.mkdir()
+            (Path(tmp) / "elsewhere.json").write_text("{}", encoding="utf-8")
+            (topic / "paywall-queue.json").symlink_to(Path(tmp) / "elsewhere.json")
+            with self.assertRaises(biblio._core.Reject):
+                biblio.write_route_queue_item(str(topic), plan, now=NOW)
+
+
+class NewPlatformTests(unittest.TestCase):
+    def plan(self, **kw: object) -> dict:
+        kw.setdefault("topic_dir", "/tmp/research/example")
+        kw.setdefault("now", NOW)
+        return _core.build_route_plan(**kw)  # type: ignore[arg-type]
+
+    def test_new_platforms_present(self) -> None:
+        ids = {p.id for p in _core.PLATFORMS}
+        for expected in ("acs", "rsc", "iop", "aip", "aps", "nature",
+                         "science_aaas", "pnas", "cell_press", "bmj", "nejm",
+                         "yomidas", "maisaku", "medical_online", "arxiv"):
+            self.assertIn(expected, ids)
+
+    def test_manual_only_publishers_have_no_institutional_step(self) -> None:
+        for doi, pid in (("10.1021/jacs.4c00001", "acs"),
+                         ("10.1088/1741-2552/ac0001", "iop"),
+                         ("10.1063/5.0000001", "aip"),
+                         ("10.1126/science.abc0001", "science_aaas"),
+                         ("10.1056/NEJMoa2400001", "nejm"),
+                         ("10.1080/00000001.2024.0000001", "taylor_francis"),
+                         ("10.1093/nar/gkae001", "oxford_academic"),
+                         ("10.1017/S000000000000001", "cambridge_core")):
+            plan = self.plan(doi=doi)
+            self.assertEqual(plan["platform"]["id"], pid, doi)
+            self.assertEqual(plan["route_type"], _core.ROUTE_MANUAL, doi)
+            self.assertNotIn(_core.ROUTE_INST,
+                             [s["route_type"] for s in plan["steps"]], doi)
+            self.assertNotIn(_core.ROUTE_TDM,
+                             [s["route_type"] for s in plan["steps"]], doi)
+
+    def test_nature_and_cell_use_parent_tdm(self) -> None:
+        plan = self.plan(doi="10.1038/s41586-024-00001-1")
+        self.assertEqual(plan["platform"]["id"], "nature")
+        self.assertEqual(plan["route_type"], _core.ROUTE_TDM)
+        plan = self.plan(url="https://www.cell.com/cell/fulltext/S0092-8674(24)00001-1")
+        self.assertEqual(plan["platform"]["id"], "cell_press")
+        self.assertEqual(plan["route_type"], _core.ROUTE_TDM)
+
+    def test_pnas_is_oa_and_bmj_institutional(self) -> None:
+        plan = self.plan(doi="10.1073/pnas.2400001121")
+        self.assertEqual(plan["platform"]["id"], "pnas")
+        self.assertEqual(plan["route_type"], _core.ROUTE_OA)
+        plan = self.plan(doi="10.1136/bmj-2024-000001")
+        self.assertEqual(plan["platform"]["id"], "bmj")
+        self.assertEqual(plan["route_type"], _core.ROUTE_INST)
+
+    def test_sage_conditional_tdm_and_ai_warning(self) -> None:
+        plan = self.plan(doi="10.1177/0956797624000001")
+        self.assertEqual(plan["platform"]["id"], "sage")
+        self.assertTrue(any("AI 利用" in w for w in plan["warnings"]))
+        self.assertIn("Crossref", plan["platform"]["notes"])
+
+    def test_ieee_oa_api_note(self) -> None:
+        plan = self.plan(doi="10.1109/TPAMI.2024.1234567")
+        self.assertIn("OA 全文のみ", plan["platform"]["notes"])
+        env = {e["name"] for e in plan["env_vars"]}
+        self.assertIn("IEEE_XPLORE_API_KEY", env)
+
+
+class BiblioRouteCliTests(unittest.TestCase):
+    def _run(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(SCRIPTS / "biblio.py"), *args],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+
+    def test_route_cli_and_unsupported_exit_code(self) -> None:
+        out = self._run("route", "--doi", "10.1109/TPAMI.2024.1234567",
+                      "--title", "IEEE example", "--now", NOW)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)["route_type"],
+                         _core.ROUTE_INST)
+
+        out = self._run("route", "--url", "https://sci-hub.se/10.1016/x",
+                      "--now", NOW)
+        self.assertEqual(out.returncode, 3)
+        self.assertEqual(json.loads(out.stdout)["route_type"],
+                         _core.ROUTE_UNSUPPORTED)
+
+    def test_route_queue_item_cli(self) -> None:
+        out = self._run("route", "--doi", "10.2307/1234567",
+                        "--title", "JSTOR example", "--now", NOW)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertEqual(data["queue_item"]["publisher_hint"], "jstor")
+        self.assertEqual(data["route_type"], _core.ROUTE_INST)
 
 
 if __name__ == "__main__":

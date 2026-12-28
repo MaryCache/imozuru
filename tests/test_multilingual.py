@@ -940,10 +940,14 @@ class DashboardFoldTests(unittest.TestCase):
 class _FakeResponse:
     """urllib の応答の代役。ヘッダーは辞書で渡す。"""
 
-    def __init__(self, body: bytes, headers: dict[str, str]):
+    def __init__(self, body: bytes, headers: dict[str, str], url: str = "https://example.test/"):
         self._body = body
         self.headers = headers
         self.length = 0
+        self._url = url
+
+    def geturl(self) -> str:
+        return self._url
 
     def read(self, n: int = -1) -> bytes:
         return self._body if n < 0 else self._body[:n]
@@ -1145,8 +1149,10 @@ class HalFallbackTests(unittest.TestCase):
         sources = Path(tmp, "topic", "sources")
         calls: list[str] = []
 
-        def fake_download(url, user_agent=fetch.BROWSER_UA):
+        def fake_download(url, user_agent=fetch.BROWSER_UA, *, final_url_out=None, **_kwargs):
             calls.append(url)
+            if final_url_out is not None:
+                final_url_out.append(url)
             if url not in pages:
                 raise OSError("想定外の取得")
             return pages[url]
@@ -1195,7 +1201,7 @@ class HalFallbackTests(unittest.TestCase):
         self.assertNotIn("via", log[0])
 
     def test_http_error_other_than_404_also_falls_back(self):
-        def forbidden(url, user_agent=fetch.BROWSER_UA):
+        def forbidden(url, user_agent=fetch.BROWSER_UA, **_kwargs):
             if url == self.RECORD:
                 raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
             return b"%PDF-1.5 fake", "application/pdf"
@@ -1203,7 +1209,7 @@ class HalFallbackTests(unittest.TestCase):
         self.assertEqual(self.fallback_result(forbidden)[0], 0)
 
     def test_404_does_not_fall_back(self):
-        def missing(url, user_agent=fetch.BROWSER_UA):
+        def missing(url, user_agent=fetch.BROWSER_UA, **_kwargs):
             if url == self.RECORD:
                 raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             raise AssertionError(f"404 のあとに {url} を取りに行った")

@@ -182,7 +182,7 @@ ln -s ~/src/imozuru/skills/imozuru ~/.agents/skills/imozuru
 ln -s ~/src/imozuru/skills/imogui ~/.agents/skills/imogui
 ```
 
-Windows（PowerShell）では `<clone先>` をcloneした場所の絶対パスに置き換えてください。
+Windows（PowerShell）では `<clone先>` をcloneした場所の絶対パスに置き換えてください。Windowsでは例の `python3` を `python` と読み替える（既定では `python3` がMicrosoft Storeのシムに取られて起動しない）。生成される次手順コマンドはプラットフォーム表記になる。標準出力はUTF-8固定。
 ジャンクションは管理者権限なしで作れます。
 
 ```powershell

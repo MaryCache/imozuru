@@ -886,16 +886,16 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
             drv_open.open_article("https://link.springer.com/article/10.1007/s00429-024-02777-1")
 
     def test_h4_unlisted_publisher_breaks_loop_on_barrier_and_waits_on_not_entitled(self) -> None:
-        # 1) 対応表外の ACS DOI (10.1021/*) で 1件目が CAPTCHA/SSO 切れなら即 break し 2件目を叩かない
+        # 1) 機関ブラウザ対象の ACM DOI (10.1145/*) で 1件目が CAPTCHA/SSO 切れなら即 break し 2件目を叩かない
         for mode, landing_u, page_html in (
             (
                 "captcha",
-                "https://pubs.acs.org/doi/10.1021/acs.jpca.2024.0001",
+                "https://dl.acm.org/doi/10.1145/3590000.2024.0001",
                 "<html><body><div class='cf-turnstile'>Verify you are human</div></body></html>",
             ),
             (
                 "sso",
-                "https://sso.acs.org/idp/profile/SAML2/Redirect/SSO",
+                "https://sso.example.org/idp/profile/SAML2/Redirect/SSO",
                 "<html><body><form><input type='password'>Shibboleth Login</form></body></html>",
             ),
         ):
@@ -912,28 +912,28 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
                         "ingest_command": "ingest.py",
                         "items": [
                             {
-                                "work_key": "doi:10.1021/acs.jpca.2024.0001",
+                                "work_key": "doi:10.1145/3590000.2024.0001",
                                 "expected_name": "acs-1",
-                                "doi": "10.1021/acs.jpca.2024.0001",
-                                "canonical_url": "https://doi.org/10.1021/acs.jpca.2024.0001",
+                                "doi": "10.1145/3590000.2024.0001",
+                                "canonical_url": "https://doi.org/10.1145/3590000.2024.0001",
                                 "status": "pending",
                             },
                             {
-                                "work_key": "doi:10.1021/acs.jpca.2024.0002",
+                                "work_key": "doi:10.1145/3590000.2024.0002",
                                 "expected_name": "acs-2",
-                                "doi": "10.1021/acs.jpca.2024.0002",
-                                "canonical_url": "https://doi.org/10.1021/acs.jpca.2024.0002",
+                                "doi": "10.1145/3590000.2024.0002",
+                                "canonical_url": "https://doi.org/10.1145/3590000.2024.0002",
                                 "status": "pending",
                             },
                         ],
                     },
                 )
                 drv = FakeBrowserDriver(pages={
-                    "https://doi.org/10.1021/acs.jpca.2024.0001": access.BrowserPageResult(
+                    "https://doi.org/10.1145/3590000.2024.0001": access.BrowserPageResult(
                         final_url=landing_u, status_code=200, html=page_html
                     ),
-                    "https://doi.org/10.1021/acs.jpca.2024.0002": access.BrowserPageResult(
-                        final_url="https://pubs.acs.org/doi/10.1021/acs.jpca.2024.0002", status_code=200, html="<html>ok</html>"
+                    "https://doi.org/10.1145/3590000.2024.0002": access.BrowserPageResult(
+                        final_url="https://dl.acm.org/doi/10.1145/3590000.2024.0002", status_code=200, html="<html>ok</html>"
                     ),
                 })
                 rc, rep = access.fetch_access(
@@ -961,8 +961,8 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
                 "inbox_dir": "inbox",
                 "ingest_command": "ingest.py",
                 "items": [
-                    {"work_key": "doi:10.1021/acs.jpca.2024.0001", "expected_name": "acs-w1", "doi": "10.1021/acs.jpca.2024.0001", "canonical_url": "https://doi.org/10.1021/acs.jpca.2024.0001", "status": "pending"},
-                    {"work_key": "doi:10.1021/acs.jpca.2024.0002", "expected_name": "acs-w2", "doi": "10.1021/acs.jpca.2024.0002", "canonical_url": "https://doi.org/10.1021/acs.jpca.2024.0002", "status": "pending"},
+                    {"work_key": "doi:10.1145/3590000.2024.0001", "expected_name": "acs-w1", "doi": "10.1145/3590000.2024.0001", "canonical_url": "https://doi.org/10.1145/3590000.2024.0001", "status": "pending"},
+                    {"work_key": "doi:10.1145/3590000.2024.0002", "expected_name": "acs-w2", "doi": "10.1145/3590000.2024.0002", "canonical_url": "https://doi.org/10.1145/3590000.2024.0002", "status": "pending"},
                 ],
             },
         )
@@ -972,15 +972,15 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
             sleeps.append(sec)
             clock[0] += sec
         drv_w = FakeBrowserDriver(pages={
-            "https://doi.org/10.1021/acs.jpca.2024.0001": access.BrowserPageResult(
-                final_url="https://pubs.acs.org/doi/10.1021/acs.jpca.2024.0001",
+            "https://doi.org/10.1145/3590000.2024.0001": access.BrowserPageResult(
+                final_url="https://dl.acm.org/doi/10.1145/3590000.2024.0001",
                 status_code=200,
-                html="<html><head><meta name='citation_doi' content='10.1021/acs.jpca.2024.0001'></head><body>Purchase PDF</body></html>",
+                html="<html><head><meta name='citation_doi' content='10.1145/3590000.2024.0001'></head><body>Purchase PDF</body></html>",
             ),
-            "https://doi.org/10.1021/acs.jpca.2024.0002": access.BrowserPageResult(
-                final_url="https://pubs.acs.org/doi/10.1021/acs.jpca.2024.0002",
+            "https://doi.org/10.1145/3590000.2024.0002": access.BrowserPageResult(
+                final_url="https://dl.acm.org/doi/10.1145/3590000.2024.0002",
                 status_code=200,
-                html="<html><head><meta name='citation_doi' content='10.1021/acs.jpca.2024.0002'></head><body>Purchase PDF</body></html>",
+                html="<html><head><meta name='citation_doi' content='10.1145/3590000.2024.0002'></head><body>Purchase PDF</body></html>",
             ),
         })
         rc_w, rep_w = access.fetch_access(
@@ -1041,12 +1041,12 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
         (sub_m1b / "sources").mkdir(parents=True)
         access.init_access_config(sub_m1b, allow_browser_session=True, now=FIXED_NOW)
         proxy_u2 = "https://ezproxy.secret-univ.ac.jp/view/article/1000"
-        promoted_doi = "10.1021/acs.jpca.2024.0777"
-        pdf_signed_url = "https://pubs.acs.org/doi/pdf/10.1021/acs.jpca.2024.0777?X-Amz-Security-Token=TOK&X-Amz-Signature=SIG&tid=T1&sid=S1"
+        promoted_doi = "10.1145/3590000.2024.0777"
+        pdf_signed_url = "https://dl.acm.org/doi/pdf/10.1145/3590000.2024.0777?X-Amz-Security-Token=TOK&X-Amz-Signature=SIG&tid=T1&sid=S1"
         drv_m1b = FakeBrowserDriver(
             pages={
                 proxy_u2: access.BrowserPageResult(
-                    final_url="https://pubs.acs.org/doi/10.1021/acs.jpca.2024.0777",
+                    final_url="https://dl.acm.org/doi/10.1145/3590000.2024.0777",
                     status_code=200,
                     html=f"<html><head><meta name='citation_doi' content='{promoted_doi}'>"
                          f"<meta name='citation_pdf_url' content='{pdf_signed_url}'></head><body>ok</body></html>",
@@ -1074,7 +1074,7 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
             self.assertNotIn(tok, log_m1b)
         last_m1b = json.loads(log_m1b.splitlines()[-1])
         self.assertEqual(last_m1b["origin"], f"https://doi.org/{promoted_doi}")
-        self.assertEqual(last_m1b["resolved_url"], "https://pubs.acs.org/doi/pdf/10.1021/acs.jpca.2024.0777")
+        self.assertEqual(last_m1b["resolved_url"], "https://dl.acm.org/doi/pdf/10.1145/3590000.2024.0777")
         cand_m1b = (sub_m1b / "candidates.jsonl").read_text(encoding="utf-8")
         self.assertNotIn("ezproxy.secret-univ.ac.jp", cand_m1b)
         self.assertIn(f"https://doi.org/{promoted_doi}", cand_m1b)
@@ -1083,23 +1083,23 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
         sub_m3 = self.research_dir / "m3-doi-mismatch"
         (sub_m3 / "sources").mkdir(parents=True)
         access.init_access_config(sub_m3, allow_browser_session=True, now=FIXED_NOW)
-        req_doi = "10.1021/acs.jpca.2024.8888"
+        req_doi = "10.1145/3590000.2024.8888"
         wrong_pdf = make_text_pdf([
-            SAMPLE_PAGE_1 + "\nDOI: 10.1021/acs.jpca.1999.0000",
+            SAMPLE_PAGE_1 + "\nDOI: 10.1145/3590000.1999.0000",
             SAMPLE_PAGE_2,
         ])
         drv_m3 = FakeBrowserDriver(
             pages={
                 f"https://doi.org/{req_doi}": access.BrowserPageResult(
-                    final_url=f"https://pubs.acs.org/doi/{req_doi}",
+                    final_url=f"https://dl.acm.org/doi/{req_doi}",
                     status_code=200,
                     html=f"<html><head><meta name='citation_doi' content='{req_doi}'></head>"
-                         "<body><a href='https://pubs.acs.org/doi/pdf/other.pdf'>Download PDF</a></body></html>",
+                         "<body><a href='https://dl.acm.org/doi/pdf/other.pdf'>Download PDF</a></body></html>",
                 )
             },
             pdfs={
-                "https://pubs.acs.org/doi/pdf/other.pdf": access.BrowserPdfResult(
-                    final_url="https://pubs.acs.org/doi/pdf/other.pdf", status_code=200, data=wrong_pdf
+                "https://dl.acm.org/doi/pdf/other.pdf": access.BrowserPdfResult(
+                    final_url="https://dl.acm.org/doi/pdf/other.pdf", status_code=200, data=wrong_pdf
                 )
             },
         )
@@ -1118,21 +1118,21 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
 
         # M3 正常系: 汎用 pdf_links でも要求 DOI（大文字小文字・改行差異あり）が本文に含まれれば保存される
         right_pdf = make_text_pdf([
-            SAMPLE_PAGE_1 + "\nDOI: 10.1021/ACS.JPCA.\n2024.8888",
+            SAMPLE_PAGE_1 + "\nDOI: 10.1145/3590000.\n2024.8888",
             SAMPLE_PAGE_2,
         ])
         drv_m3_ok = FakeBrowserDriver(
             pages={
                 f"https://doi.org/{req_doi}": access.BrowserPageResult(
-                    final_url=f"https://pubs.acs.org/doi/{req_doi}",
+                    final_url=f"https://dl.acm.org/doi/{req_doi}",
                     status_code=200,
                     html=f"<html><head><meta name='citation_doi' content='{req_doi}'></head>"
-                         "<body><a href='https://pubs.acs.org/doi/pdf/main.pdf'>Download PDF</a></body></html>",
+                         "<body><a href='https://dl.acm.org/doi/pdf/main.pdf'>Download PDF</a></body></html>",
                 )
             },
             pdfs={
-                "https://pubs.acs.org/doi/pdf/main.pdf": access.BrowserPdfResult(
-                    final_url="https://pubs.acs.org/doi/pdf/main.pdf", status_code=200, data=right_pdf
+                "https://dl.acm.org/doi/pdf/main.pdf": access.BrowserPdfResult(
+                    final_url="https://dl.acm.org/doi/pdf/main.pdf", status_code=200, data=right_pdf
                 )
             },
         )
@@ -1232,6 +1232,47 @@ class RouteGuardAndBrowserFetchW5Tests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+
+
+class PlatformClassificationEnforcementTests(unittest.TestCase):
+    """出版社分類（_core のプラットフォーム表）を access.py 取得時に強制する。"""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.topic = Path(tmp.name).resolve() / "topic"
+        (self.topic / "sources").mkdir(parents=True)
+        access.init_access_config(
+            self.topic, allow_tdm_api=True, allow_browser_session=True,
+            terms_acknowledged=True, now=FIXED_NOW)
+
+    def test_manual_only_publisher_refused_without_browser(self) -> None:
+        driver = FakeBrowserDriver({})
+        rc, report = access.fetch_access(
+            self.topic, doi="10.1021/acs.jpca.2024.0001", name="acs-manual",
+            browser_driver=driver, oa_fetcher=lambda *a: False,
+            resolver=public_resolver, sleep_fn=lambda *_: None, now=FIXED_NOW)
+        self.assertEqual(rc, access.EXIT_REJECTED)
+        self.assertEqual(report["status"], "manual_only")
+        self.assertEqual(report["manual_only"], 1)
+        self.assertEqual(driver.opened_urls, [])
+        self.assertIn("manual_only", report["results"][0]["reason"])
+        queue = json.loads((self.topic / "paywall-queue.json").read_text("utf-8"))
+        self.assertIn("manual_only", queue["items"][0]["last_fail_reason"])
+
+    def test_sage_and_ieee_warnings_surface(self) -> None:
+        self.assertTrue(any("AI 利用" in w for w in _core._BY_ID["sage"].warnings))
+        self.assertTrue(any("OA 分のみ" in w for w in _core._BY_ID["ieee_xplore"].warnings))
+        self.assertTrue(any("AI 利用" in w for w in _core._BY_ID["oxford_academic"].warnings))
+
+    def test_status_platform_routes_env_presence_only(self) -> None:
+        with mock.patch.dict(os.environ, {"IMOZURU_ELSEVIER_API_KEY": "SECRET-VALUE-XYZ"}):
+            st = access.access_status(self.topic)
+        dumped = json.dumps(st, ensure_ascii=False)
+        self.assertNotIn("SECRET-VALUE-XYZ", dumped)
+        routes = st["platform_routes"]
+        self.assertTrue(routes["elsevier_sciencedirect"]["tdm_env_configured"]["IMOZURU_ELSEVIER_API_KEY"])
+        self.assertTrue(routes["acs"]["manual_only"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ fetch.py・watch.py・report.py・dashboard.py が、それぞれ写して持っ
 通信はここに置かない（名前を引く処理は呼び手から受け取る）。ファイルの書き込みは、
 第7群の原子的な書き込み（temp → fsync → replace）だけを置く。
 
-中身は次の7群。
+中身は次の9群。
 1. 安全なネットワーク境界（宛先の検査・Fake-IP の許可・IP リテラルの判定・ホスト名の ASCII 化）
 2. 出典の正規化（normalize_origin・doi_key）
 3. Markdown の隠し（mask_markup）
@@ -14,6 +14,7 @@ fetch.py・watch.py・report.py・dashboard.py が、それぞれ写して持っ
 6. 文字種を見る読み取りの単位（reading_units）
 7. v4 の W2〜W7 が共有する、落ちても壊れない書き込みと URL 4状態の定数・ID の検査
 8. v3.1.0 の学術 DB 検索・出典判定・資格情報マスクの補助（redact_secret_url・publisher_hint・is_pirate_host）
+9. 大学図書館 DB・出版社プラットフォーム表と取得ルート計画（PLATFORMS・build_route_plan・catalog_search）
 
 他のスクリプトからは `sys.path` にフォルダを追加して `import _core` する。
 このモジュールは同じフォルダの他のスクリプトを import しない（循環を作らない）。
@@ -21,7 +22,13 @@ fetch.py・watch.py・report.py・dashboard.py が、それぞれ写して持っ
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 10):  # 以降の型注釈が 3.9 以下では TypeError になる
+    raise SystemExit("imozuru には Python 3.10 以上が必要です（例: uv run --python 3.12 python ...）")
+
 import contextlib
+import functools
 import errno
 import hashlib
 import io
@@ -29,11 +36,13 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import stat
 import tempfile
 import time
 import unicodedata
 import urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from types import MappingProxyType
 from typing import Callable, Iterator, NamedTuple
@@ -43,6 +52,34 @@ try:  # POSIX。Windows には無く、そのときは msvcrt の範囲ロック
 except ImportError:  # pragma: no cover - Windows だけ
     fcntl = None
     import msvcrt
+
+
+def ensure_utf8_stdio() -> None:
+    """標準出力・標準エラーを UTF-8 に固定する。
+
+    日本語ロケール（cp932）の Windows で --json をリダイレクトすると、
+    UTF-8 前提の下流が読めない文字化けになるため、CLI 入口で呼ぶ。
+    差し替え済みのストリーム（StringIO 等、reconfigure が無いもの）は触らない。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
+def python_command() -> str:
+    """生成する次手順コマンド先頭の Python 表記。
+
+    Windows 既定では python3 が Microsoft Store のシムに取られて起動しないため、
+    実行中インタプリタ（sys.executable）からプラットフォーム表記を決める。
+    """
+    exe = Path(sys.executable).name.lower() if sys.executable else ""
+    if os.name == "nt":
+        return "python"
+    return exe if exe.startswith("python3") else "python3"
 
 # ---------------------------------------------------------------------------
 # 1. 安全なネットワーク境界
@@ -1803,3 +1840,2254 @@ def is_proxy_host(url_or_host: str) -> bool:
     if any(_PROXY_PREFIX_LABEL_RE.fullmatch(label) is not None for label in sub_labels):
         return _is_academic_proxy_domain(labels)
     return False
+
+# ---------------------------------------------------------------------------
+# 9. 大学図書館 DB・出版社プラットフォーム表と取得ルート計画
+# ---------------------------------------------------------------------------
+# scholar.py（catalog / search-url）・biblio.py（route / queue）・access.py
+# （取得時の分類強制）が共有する。計画生成は通信せず、認証情報にも触れない。
+# 実際の取得は fetch.py（無料 OA）／access.py（本人オプトイン済みの公式 TDM・
+# 機関ログイン済み専用ブラウザ）／ingest.py（手動保存の取り込み）が受け持つ。
+# カタログ実データは references/db-catalog.json（426 件）と
+# references/publisher-routes.json（34 系統）に置く。
+
+ROUTE_SCHEMA_VERSION = 1
+ROUTE_PAYWALL_QUEUE_FILE = "paywall-queue.json"
+ROUTE_INBOX_DIR_NAME = "inbox"
+
+ROUTE_OA = "oa_fetch"
+ROUTE_TDM = "publisher_tdm"
+ROUTE_INST = "institutional_browser"
+ROUTE_MANUAL = "manual_inbox"
+ROUTE_UNSUPPORTED = "unsupported"
+ROUTE_TYPES = (ROUTE_OA, ROUTE_TDM, ROUTE_INST, ROUTE_MANUAL, ROUTE_UNSUPPORTED)
+
+ROUTE_EXIT_OK = 0
+ROUTE_EXIT_USAGE = 2
+ROUTE_EXIT_UNSUPPORTED = 3
+
+# 双方向制御文字・ゼロ幅文字など。入力に混じっていたら計画を作らず拒否する。
+_UNSAFE_TEXT = re.compile(
+    "[\x00-\x1f\x7f"
+    "\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]"
+)
+_DOI_RE = re.compile(r"^10\.\d{4,9}/[^\s\"'<>]+$")
+# シャドウライブラリ系ラベル。URL に含まれていたら経路を作らない。
+_PIRATE_LABELS = frozenset({
+    "sci-hub", "scihub", "libgen", "annas-archive", "z-library", "z-lib",
+    "1lib", "booksc", "b-ok", "zlibrary", "singlelogin",
+})
+
+BOUNDARIES = [
+    "ルート計画（biblio.py route / scholar.py catalog）は通信しない。取得は fetch.py / access.py / ingest.py が行う。",
+    "ペイウォール回避・海賊版サイト・CAPTCHA 回避は使わない。",
+    "認証情報（パスワード・MFA・Cookie）は扱わない。SSO ログインはユーザー本人が行う。",
+    "契約 DB の一括スクレイピング・系統的ダウンロードはしない。1 件ずつ、契約範囲で取得する。",
+    "機関経路は access.py のオプトイン（init-config --i-accept-terms と login、どちらもユーザー専用操作）が前提。",
+    "公式 TDM は access.py 対応の出版社（Elsevier / Springer Nature / Wiley、およびそのインプリントである Cell Press / Nature）のみ、既存の環境変数経由。",
+    "manual-only のプラットフォームでは自動取得経路を作らない。OA 版の取得と、ユーザーの手動保存のみ。",
+    "保存した原文は再配布しない。",
+]
+
+
+class Platform(NamedTuple):
+    """プラットフォーム 1 件の静的カタログ行。"""
+
+    id: str
+    name: str
+    kind: str  # publisher | aggregator | index | open_db | domestic_db | portal
+    primary_route: str
+    aliases: tuple[str, ...] = ()
+    hosts: tuple[str, ...] = ()
+    doi_prefixes: tuple[str, ...] = ()
+    home_url: str | None = None
+    # {q} に URL エンコード済み検索語が入る。None は安定した検索ディープリンク無し。
+    search_url_template: str | None = None
+    # {doi} 等の識別子プレースホルダを含む本文・PDF URL の一般形。
+    # manual-only 系統では pdf_url_template を持たない（自動取得経路を作らない）。
+    article_url_template: str | None = None
+    pdf_url_template: str | None = None
+    # テンプレートの検証状態: verified_official / verified_observed / unverified。
+    template_verification: str = "unverified"
+    tdm_env: tuple[str, ...] = ()
+    optional_env: tuple[str, ...] = ()
+    manual_only: bool = False
+    warnings: tuple[str, ...] = ()
+    notes: str = ""
+
+
+def _p(**kw: object) -> Platform:
+    return Platform(**kw)  # type: ignore[arg-type]
+
+
+PLATFORMS: tuple[Platform, ...] = (
+    _p(
+        id="elsevier_sciencedirect", name="Elsevier / ScienceDirect", kind="publisher",
+        primary_route=ROUTE_TDM,
+        aliases=("elsevier", "sciencedirect", "science direct", "lancet"),
+        hosts=("sciencedirect.com", "thelancet.com", "api.elsevier.com"),
+        doi_prefixes=("10.1016/", "10.1053/", "10.1067/", "10.1078/"),
+        home_url="https://www.sciencedirect.com/",
+        search_url_template="https://www.sciencedirect.com/search?qs={q}",
+        tdm_env=("IMOZURU_ELSEVIER_API_KEY",),
+        optional_env=("IMOZURU_ELSEVIER_INSTTOKEN",),
+        notes="公式 TDM API は access.py 対応。OA 版があれば fetch.py を先に試す。",
+    ),
+    _p(
+        id="springer_nature", name="Springer Nature / SpringerLink", kind="publisher",
+        primary_route=ROUTE_TDM,
+        aliases=("springer", "springerlink", "springer nature", "biomed central", "bmc"),
+        hosts=("link.springer.com", "biomedcentral.com", "springeropen.com",
+               "api.springernature.com"),
+        doi_prefixes=("10.1007/", "10.1186/", "10.1057/", "10.1023/"),
+        home_url="https://link.springer.com/",
+        search_url_template="https://link.springer.com/search?query={q}",
+        tdm_env=("IMOZURU_SPRINGER_TDM_API_KEY",),
+        optional_env=("IMOZURU_SPRINGER_OA_API_KEY",),
+        notes="公式 TDM API は access.py 対応。OA 誌は fetch.py で直接取れることが多い。",
+    ),
+    _p(
+        id="wiley", name="Wiley Online Library", kind="publisher",
+        primary_route=ROUTE_TDM,
+        aliases=("wiley", "wiley online library", "onlinelibrary"),
+        hosts=("onlinelibrary.wiley.com", "api.wiley.com"),
+        doi_prefixes=("10.1002/", "10.1111/", "10.1046/"),
+        home_url="https://onlinelibrary.wiley.com/",
+        search_url_template="https://onlinelibrary.wiley.com/action/doSearch?AllField={q}",
+        tdm_env=("IMOZURU_WILEY_TDM_TOKEN",),
+        notes="公式 TDM API は access.py 対応（10 秒間隔レートを access.py が守る）。",
+    ),
+    _p(
+        id="taylor_francis", name="Taylor & Francis Online", kind="publisher",
+        primary_route=ROUTE_MANUAL,
+        manual_only=True,
+        aliases=("taylor & francis", "taylor and francis", "tandfonline", "routledge", "crc press"),
+        hosts=("tandfonline.com",),
+        doi_prefixes=("10.1080/", "10.4324/"),
+        home_url="https://www.tandfonline.com/",
+        search_url_template="https://www.tandfonline.com/action/doSearch?AllField={q}",
+        notes="manual-only。自動取得経路は作らず、OA 版の取得と手動保存のみ。",
+    ),
+    _p(
+        id="sage", name="SAGE Journals", kind="publisher",
+        primary_route=ROUTE_INST,
+        aliases=("sage", "sage journals", "sagepub"),
+        hosts=("journals.sagepub.com", "sagepub.com"),
+        doi_prefixes=("10.1177/", "10.4135/"),
+        home_url="https://journals.sagepub.com/",
+        search_url_template="https://journals.sagepub.com/action/doSearch?AllField={q}",
+        notes="自動取得は Crossref 経由 TDM（非商用・適法アクセス分のみ）の条件付き経路のみで、"
+              "access.py の TDM 対象外。機関ログイン済み専用ブラウザか手動 inbox が既定。",
+        warnings=("SAGE 本文の AI 利用（生成 AI / RAG / LLM 学習を含む）は、適法アクセスに加えて"
+                  "SAGE のライセンスが別途必要とされる。LLM ワークフローへ入れる前に確認すること。",),
+    ),
+    _p(
+        id="oxford_academic", name="Oxford Academic (OUP)", kind="publisher",
+        primary_route=ROUTE_MANUAL,
+        manual_only=True,
+        aliases=("oxford academic", "oup", "oxford university press", "academic.oup.com"),
+        hosts=("academic.oup.com",),
+        doi_prefixes=("10.1093/",),
+        home_url="https://academic.oup.com/",
+        search_url_template="https://academic.oup.com/journals/search-results?q={q}",
+        warnings=("Oxford Academic 本文の TDM / AI 利用（生成 AI / RAG / LLM 学習を含む）は"
+                  "権利留保されており、明示許可なしに LLM ワークフローへ入れないこと。",),
+        notes="manual-only。自動取得経路は作らず、OA 版の取得と手動保存のみ。",
+    ),
+    _p(
+        id="cambridge_core", name="Cambridge Core", kind="publisher",
+        primary_route=ROUTE_MANUAL,
+        manual_only=True,
+        aliases=("cambridge core", "cambridge university press", "cup"),
+        hosts=("cambridge.org",),
+        doi_prefixes=("10.1017/",),
+        home_url="https://www.cambridge.org/core/",
+        search_url_template="https://www.cambridge.org/core/search?q={q}",
+        notes="manual-only。自動取得経路は作らず、OA 版の取得と手動保存のみ。",
+    ),
+    _p(
+        id="ieee_xplore", name="IEEE Xplore", kind="publisher",
+        primary_route=ROUTE_INST,
+        aliases=("ieee", "ieee xplore", "ieeexplore"),
+        hosts=("ieeexplore.ieee.org",),
+        doi_prefixes=("10.1109/",),
+        home_url="https://ieeexplore.ieee.org/",
+        search_url_template="https://ieeexplore.ieee.org/search/searchresult.jsp?queryText={q}",
+        optional_env=("IEEE_XPLORE_API_KEY",),
+        warnings=("IEEE Xplore 公式 API で取れる全文は OA 分のみ。非 OA 全文は別途承認・契約が要る。",),
+        notes="公式 API は書誌・要旨と OA 全文のみ。非 OA 全文は標準 API に無く、"
+              "TDM は別途承認・契約が必要。access.py の TDM 対象外。"
+              "著者版が機関リポジトリにある場合は OA 経路を優先。",
+    ),
+    _p(
+        id="acm_dl", name="ACM Digital Library", kind="publisher",
+        primary_route=ROUTE_INST,
+        aliases=("acm", "acm digital library", "acm dl", "dl.acm.org"),
+        hosts=("dl.acm.org",),
+        doi_prefixes=("10.1145/",),
+        home_url="https://dl.acm.org/",
+        search_url_template="https://dl.acm.org/action/doSearch?AllField={q}",
+        notes="公開APIなし。機関SSOログイン済み専用ブラウザ（access.py、本人オプトイン）で取得する。",
+    ),
+    _p(
+        id="jstor", name="JSTOR", kind="aggregator",
+        primary_route=ROUTE_INST,
+        aliases=("jstor",),
+        hosts=("jstor.org",),
+        doi_prefixes=("10.2307/",),
+        home_url="https://www.jstor.org/",
+        search_url_template="https://www.jstor.org/action/doBasicSearch?Query={q}",
+        notes="一括ダウンロードは規約上不可。TDM はデータセット申請方式（別途審査）で、"
+              "通常取得は 1 件ずつ機関経路か手動 inbox。",
+    ),
+    _p(
+        id="ebscohost", name="EBSCOhost", kind="aggregator",
+        primary_route=ROUTE_INST,
+        aliases=("ebsco", "ebscohost", "academic search", "business source", "cinahl",
+                 "psycinfo", "eric", "medline complete", "econlit"),
+        hosts=("search.ebscohost.com", "ebscohost.com", "research.ebsco.com"),
+        home_url="https://search.ebscohost.com/",
+        search_url_template=(
+            "https://search.ebscohost.com/login.aspx?direct=true"
+            "&bquery={q}&type=1&searchMode=Standard&site=ehost-live"
+        ),
+        notes="集約 DB。公式 API は検索・書誌・リンク解決のみで、全文一括取得は不可。"
+              "検索 URL はユーザーのブラウザ用。scholar.py 自身は開かない。"
+              "見つけた論文の DOI が分かれば route で出版社経路へ回し直す。",
+    ),
+    _p(
+        id="proquest", name="ProQuest", kind="aggregator",
+        primary_route=ROUTE_INST,
+        aliases=("proquest", "abi/inform", "pqdt", "proquest dissertations"),
+        hosts=("proquest.com", "search.proquest.com"),
+        home_url="https://www.proquest.com/",
+        search_url_template="https://www.proquest.com/results?query={q}",
+        notes="集約 DB。通常製品の TDM は禁止で、公式経路は別契約の TDM Studio（分析は内部完結、"
+              "全文コーパスの書き出し不可）。検索 URL はユーザーのブラウザ用。学位論文は著者公開版も探す。",
+    ),
+    _p(
+        id="gale", name="Gale", kind="aggregator",
+        primary_route=ROUTE_MANUAL,
+        manual_only=True,
+        aliases=("gale", "gale onefile", "gale academic", "infotrac"),
+        hosts=("go.gale.com", "gale.com"),
+        home_url="https://www.gale.com/",
+        search_url_template=None,
+        notes="manual-only。公式 TDM はプラットフォーム内分析（Digital Scholar Lab）で、"
+              "全文一括ダウンロード API は無い。安定した検索ディープリンクも無いため、"
+              "大学図書館データベース一覧から入って手で検索する。",
+    ),
+    _p(
+        id="web_of_science", name="Web of Science", kind="index",
+        primary_route=ROUTE_INST,
+        aliases=("web of science", "wos", "clarivate", "science citation index"),
+        hosts=("webofscience.com",),
+        home_url="https://www.webofscience.com/",
+        search_url_template=None,
+        notes="索引 DB。本文は持たない。DOI を特定して route で出版社経路へ回す。"
+              "一括エクスポートは契約条件の範囲でのみ、ここでは行わない。",
+    ),
+    _p(
+        id="scopus", name="Scopus", kind="index",
+        primary_route=ROUTE_INST,
+        aliases=("scopus",),
+        hosts=("scopus.com",),
+        home_url="https://www.scopus.com/",
+        search_url_template=None,
+        notes="索引 DB。本文は持たない。DOI を特定して route で出版社経路へ回す。",
+    ),
+    _p(
+        id="pubmed_pmc", name="PubMed / PMC", kind="open_db",
+        primary_route=ROUTE_OA,
+        aliases=("pubmed", "pmc", "pubmed central", "medline", "ncbi"),
+        hosts=("pubmed.ncbi.nlm.nih.gov", "pmc.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov"),
+        home_url="https://pubmed.ncbi.nlm.nih.gov/",
+        search_url_template="https://pubmed.ncbi.nlm.nih.gov/?term={q}",
+        optional_env=("IMOZURU_NCBI_API_KEY",),
+        notes="PubMed は書誌・要旨、PMC に全文があれば fetch.py（Europe PMC 経由）で取得。"
+              "横断検索は scholar.py --db pubmed。",
+    ),
+    _p(
+        id="cinii", name="CiNii Research / CiNii Books", kind="open_db",
+        primary_route=ROUTE_OA,
+        aliases=("cinii", "cinii research", "cinii books", "cinii articles"),
+        hosts=("cir.nii.ac.jp", "ci.nii.ac.jp", "nii.ac.jp"),
+        home_url="https://cir.nii.ac.jp/",
+        search_url_template="https://cir.nii.ac.jp/all?q={q}",
+        optional_env=("IMOZURU_CINII_APPID",),
+        notes="書誌中心。本文リンク先（機関リポジトリ等）が OA なら fetch.py。"
+              "横断検索は scholar.py --db cinii（appid 未設定時はスキップ）。",
+    ),
+    _p(
+        id="jstage", name="J-STAGE", kind="open_db",
+        primary_route=ROUTE_OA,
+        aliases=("j-stage", "jstage", "j stage"),
+        hosts=("jstage.jst.go.jp",),
+        home_url="https://www.jstage.jst.go.jp/",
+        search_url_template=(
+            "https://www.jstage.jst.go.jp/result/global/-char/ja?globalSearchKey={q}"
+        ),
+        notes="多くは OA で fetch.py 直接取得可。有料誌は機関経路か手動 inbox へ落とす。"
+              "横断検索は scholar.py --db jstage。",
+    ),
+    _p(
+        id="nikkei_telecon", name="日経テレコン", kind="domestic_db",
+        primary_route=ROUTE_MANUAL,
+        manual_only=True,
+        aliases=("日経テレコン", "nikkei telecon", "日経テレコン21"),
+        hosts=("t21.nikkei.co.jp", "telecom21.nikkei.co.jp"),
+        home_url="https://t21.nikkei.co.jp/",
+        search_url_template=None,
+        notes="国内契約 DB（manual-only）。自動取得はしない。規約上、電子保存が制限される場合が"
+              "あるため、印刷・引用の範囲を確認し、許される場合のみ手で保存して inbox へ。",
+    ),
+    _p(
+        id="asahi_cross_search", name="朝日新聞クロスサーチ", kind="domestic_db",
+        primary_route=ROUTE_MANUAL,
+        manual_only=True,
+        aliases=("朝日新聞クロスサーチ", "クロスサーチ", "聞蔵", "asahi cross search"),
+        hosts=("xsearch.asahi.com", "database.asahi.com"),
+        home_url="https://xsearch.asahi.com/",
+        search_url_template=None,
+        notes="国内契約 DB（manual-only）。自動取得はしない。電子複製や生成 AI への利用が"
+              "規約で禁止される場合があるため、印刷・引用の範囲を確認すること。",
+    ),
+    _p(
+        id="ichushi", name="医中誌Web", kind="domestic_db",
+        primary_route=ROUTE_MANUAL,
+        manual_only=True,
+        aliases=("医中誌", "医中誌web", "ichushi"),
+        hosts=("search.jamas.or.jp", "jamas.or.jp"),
+        home_url="https://search.jamas.or.jp/",
+        search_url_template=None,
+        notes="国内契約 DB。書誌から DOI・J-STAGE 等の本文経路へ回すのが基本。",
+    ),
+    _p(
+        id="jdream", name="JDreamIII", kind="domestic_db",
+        primary_route=ROUTE_MANUAL,
+        manual_only=True,
+        aliases=("jdream", "jdreamiii", "jdream3"),
+        hosts=("jdream3.com",),
+        home_url="https://jdream3.com/",
+        search_url_template=None,
+        notes="国内契約 DB。自動取得はしない。書誌から本文経路へ回す。",
+    ),
+
+    _p(
+        id="nature", name="Nature / Nature Portfolio", kind="publisher",
+        primary_route=ROUTE_TDM,
+        aliases=("nature", "nature portfolio", "nature.com"),
+        hosts=("nature.com",),
+        doi_prefixes=("10.1038/",),
+        home_url="https://www.nature.com/",
+        search_url_template="https://www.nature.com/search?q={q}",
+        tdm_env=("IMOZURU_SPRINGER_TDM_API_KEY",),
+        optional_env=("IMOZURU_SPRINGER_OA_API_KEY",),
+        notes="Springer Nature のインプリント。公式 API は Springer Nature の OA / Full Text API 経由で、"
+              "access.py の springer 経路を使う。OA 記事は fetch.py を先に試す。",
+    ),
+    _p(
+        id="cell_press", name="Cell Press", kind="publisher",
+        primary_route=ROUTE_TDM,
+        aliases=("cell press", "cell", "cell.com"),
+        hosts=("cell.com",),
+        doi_prefixes=(),
+        home_url="https://www.cell.com/",
+        search_url_template="https://www.cell.com/search?q={q}",
+        tdm_env=("IMOZURU_ELSEVIER_API_KEY",),
+        optional_env=("IMOZURU_ELSEVIER_INSTTOKEN",),
+        notes="Elsevier のインプリント。公式 TDM は Elsevier Article Retrieval API 経由で、"
+              "access.py の elsevier 経路を使う（DOI 接頭辞は ScienceDirect と共通のためホストで判定）。",
+    ),
+    _p(
+        id="acs", name="ACS Publications", kind="publisher",
+        primary_route=ROUTE_MANUAL, manual_only=True,
+        aliases=("acs", "acs publications", "american chemical society"),
+        hosts=("pubs.acs.org",),
+        doi_prefixes=("10.1021/",),
+        home_url="https://pubs.acs.org/",
+        search_url_template="https://pubs.acs.org/action/doSearch?AllField={q}",
+        notes="manual-only。自己申込型の公開 API は無く、TDM は別契約。OA 版の取得と手動保存のみ。",
+    ),
+    _p(
+        id="rsc", name="RSC (Royal Society of Chemistry)", kind="publisher",
+        primary_route=ROUTE_INST,
+        aliases=("rsc", "royal society of chemistry"),
+        hosts=("pubs.rsc.org", "rsc.org"),
+        doi_prefixes=("10.1039/",),
+        home_url="https://pubs.rsc.org/",
+        search_url_template="https://pubs.rsc.org/en/results?searchtext={q}",
+        optional_env=("RSC_TDM_API_KEY",),
+        notes="TDM は事前連絡とライセンス付与が前提の条件付き経路で、access.py の TDM 対象外。"
+              "既定は機関ログイン済み専用ブラウザか手動 inbox。OA 誌は fetch.py。",
+    ),
+    _p(
+        id="iop", name="IOP Publishing", kind="publisher",
+        primary_route=ROUTE_MANUAL, manual_only=True,
+        aliases=("iop", "iop publishing", "iopscience"),
+        hosts=("iopscience.iop.org",),
+        doi_prefixes=("10.1088/",),
+        home_url="https://iopscience.iop.org/",
+        search_url_template="https://iopscience.iop.org/nsearch?terms={q}",
+        notes="manual-only。系統的ダウンロードは遮断され、TDM は出版社への申請方式。OA 版と手動保存のみ。",
+    ),
+    _p(
+        id="aip", name="AIP Publishing", kind="publisher",
+        primary_route=ROUTE_MANUAL, manual_only=True,
+        aliases=("aip", "aip publishing"),
+        hosts=("pubs.aip.org",),
+        doi_prefixes=("10.1063/",),
+        home_url="https://pubs.aip.org/",
+        search_url_template="https://pubs.aip.org/search-results?q={q}",
+        notes="manual-only。公開された全文/TDM API は無く、系統的・プログラム的複製は禁止。OA 版と手動保存のみ。",
+    ),
+    _p(
+        id="aps", name="APS (American Physical Society)", kind="publisher",
+        primary_route=ROUTE_INST,
+        aliases=("aps", "american physical society", "physical review"),
+        hosts=("journals.aps.org", "harvest.aps.org"),
+        doi_prefixes=("10.1103/",),
+        home_url="https://journals.aps.org/",
+        search_url_template="https://journals.aps.org/search?q={q}",
+        optional_env=("APS_HARVEST_API_KEY",),
+        notes="公式 Harvest API があるが、全文は OA か付与されたキー/IP 権限の範囲のみで、"
+              "access.py の TDM 対象外。既定は機関ログイン済み専用ブラウザか手動 inbox。",
+    ),
+    _p(
+        id="science_aaas", name="Science / AAAS", kind="publisher",
+        primary_route=ROUTE_MANUAL, manual_only=True,
+        aliases=("science", "aaas", "science.org"),
+        hosts=("science.org",),
+        doi_prefixes=("10.1126/",),
+        home_url="https://www.science.org/",
+        search_url_template="https://www.science.org/action/doSearch?AllField={q}",
+        notes="manual-only。公式 API は無く、自動クロール・ダウンロードは禁止。OA 版と手動保存のみ。",
+    ),
+    _p(
+        id="pnas", name="PNAS", kind="publisher",
+        primary_route=ROUTE_OA,
+        aliases=("pnas", "proceedings of the national academy of sciences"),
+        hosts=("pnas.org",),
+        doi_prefixes=("10.1073/",),
+        home_url="https://www.pnas.org/",
+        search_url_template="https://www.pnas.org/action/doSearch?AllField={q}",
+        notes="OA 中心。全論文が刊行後 6 か月以内に無料化され PMC へ寄託される。"
+              "直近分で取れない場合は機関経路か手動 inbox へ落とす。",
+    ),
+    _p(
+        id="bmj", name="BMJ", kind="publisher",
+        primary_route=ROUTE_INST,
+        aliases=("bmj", "bmj open"),
+        hosts=("bmj.com", "bmjopen.bmj.com"),
+        doi_prefixes=("10.1136/",),
+        home_url="https://www.bmj.com/",
+        search_url_template="https://www.bmj.com/search/{q}",
+        notes="公開された全文/TDM API は無い。OA 記事は PMC 経由の fetch.py を優先し、"
+              "購読分は機関ログイン済み専用ブラウザか手動 inbox。系統的ダウンロードは禁止。",
+    ),
+    _p(
+        id="nejm", name="NEJM", kind="publisher",
+        primary_route=ROUTE_MANUAL, manual_only=True,
+        aliases=("nejm", "new england journal of medicine"),
+        hosts=("nejm.org",),
+        doi_prefixes=("10.1056/",),
+        home_url="https://www.nejm.org/",
+        search_url_template="https://www.nejm.org/search?q={q}",
+        notes="manual-only。スクレイピング・系統的取得・AI 処理は明示許可なしに禁止。OA 版と手動保存のみ。",
+    ),
+    _p(
+        id="arxiv", name="arXiv", kind="open_db",
+        primary_route=ROUTE_OA,
+        aliases=("arxiv", "arxiv.org"),
+        hosts=("arxiv.org", "export.arxiv.org"),
+        doi_prefixes=("10.48550/",),
+        home_url="https://arxiv.org/",
+        search_url_template="https://arxiv.org/search/?query={q}&searchtype=all",
+        notes="プレプリントは OA で fetch.py 直接取得可。横断検索は scholar.py --db arxiv。",
+    ),
+    _p(
+        id="yomidas", name="ヨミダス", kind="domestic_db",
+        primary_route=ROUTE_MANUAL, manual_only=True,
+        aliases=("ヨミダス", "yomidas", "読売新聞データベース"),
+        hosts=("database.yomiuri.co.jp", "yomidas.yomiuri.co.jp"),
+        home_url=None,
+        search_url_template=None,
+        notes="国内契約 DB（manual-only）。電子保存が制限され印刷中心の規約のため、自動取得はしない。",
+    ),
+    _p(
+        id="maisaku", name="毎索", kind="domestic_db",
+        primary_route=ROUTE_MANUAL, manual_only=True,
+        aliases=("毎索", "マイサク", "maisaku", "毎日新聞データベース"),
+        hosts=("mainichi.jp",),
+        home_url=None,
+        search_url_template=None,
+        notes="国内契約 DB（manual-only）。電子複製や AI 学習利用が禁止される規約のため、自動取得はしない。",
+    ),
+    _p(
+        id="medical_online", name="メディカルオンライン", kind="domestic_db",
+        primary_route=ROUTE_MANUAL, manual_only=True,
+        aliases=("メディカルオンライン", "medical online", "medicalonline"),
+        hosts=("medicalonline.jp",),
+        home_url="https://www.medicalonline.jp/",
+        search_url_template=None,
+        notes="国内契約 DB（manual-only）。機械的・大量ダウンロードは契約違反となり得るため、"
+              "自動取得はしない。1 件ずつ手で保存して inbox へ。",
+    ),
+    _p(
+        id="db_navi", name="大学図書館データベース一覧", kind="portal",
+        primary_route=ROUTE_MANUAL,
+        aliases=("dbナビ", "db navi", "database navi", "データベース一覧"),
+        hosts=(),
+        home_url=None,
+        search_url_template=None,
+        notes="契約 DB の入口一覧。ここから各 DB へ入る。カタログは references/db-catalog.json（426 件）。",
+    ),
+    _p(
+        id='adam_matthew', name='Adam Matthew Digital（推測を含む）', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.amdigital.co.uk',), home_url='https://www.amdigital.co.uk/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='一次資料アーカイブ系です。提供元は題名・内容からの推測を含むため、自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='aiaa_arc', name='AIAA Aerospace Research Central', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('arc.aiaa.org',), home_url='https://arc.aiaa.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='学協会出版プラットフォーム。公式TDM APIは確認できておらず、機関アクセスで1件ずつ取得する前提です。',
+    ),
+    _p(
+        id='airiti', name='Airiti Library', kind='aggregator',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.airitilibrary.com',), home_url='https://www.airitilibrary.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='台湾刊行誌の集約DBです。公式APIは確認できておらず機関ブラウザ前提です。',
+    ),
+    _p(
+        id='bibliography_tool', name='文献管理ツール', kind='tool',
+        primary_route='unsupported', manual_only=False,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='文献管理専用ツールです。検索・本文取得の対象ではありません。',
+    ),
+    _p(
+        id='biomedical_open_db', name='医学・生命科学公開DB', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('clinicaltrials.gov', 'pubchem.ncbi.nlm.nih.gov', 'www.omim.org'), home_url='https://clinicaltrials.gov/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開DBです。公式API・ダウンロードの範囲で取得できます。',
+    ),
+    _p(
+        id='brepols_bibliography', name='Brepols Bibliographies', kind='index',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.brepolis.net',), home_url='https://www.brepolis.net/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='文献索引です。本文は持たず、書誌から本文経路へ回します。',
+    ),
+    _p(
+        id='brill', name='Brill', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('brill.com',), home_url='https://brill.com/',
+        search_url_template='https://brill.com/search?q={q}',
+        article_url_template='https://doi.org/{doi}', pdf_url_template=None,
+        template_verification='unverified',
+        notes='出版社プラットフォームです。公式TDM APIは確認できておらず機関ブラウザ前提です。',
+    ),
+    _p(
+        id='britannica', name='Britannica', kind='dictionary',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('academic.eb.com',), home_url='https://academic.eb.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='百科事典です。項目参照が中心で自動取得は行いません。',
+    ),
+    _p(
+        id='cairn', name='CAIRN.info', kind='aggregator',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.cairn.info',), home_url='https://www.cairn.info/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='フランス語学術誌・図書の集約プラットフォームです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='cas_scifinder', name='CAS SciFinder', kind='index',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('scifinder-n.cas.org',), home_url='https://scifinder-n.cas.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='化学文献・物質の索引です。本文はDOI等から別経路へ回します。',
+    ),
+    _p(
+        id='catalog_portal_open', name='所蔵目録・横断検索（公開）', kind='portal',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('calil.jp', 'search.worldcat.org'), home_url='https://calil.jp/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='所蔵目録です。メタデータのみで本文は持ちません。',
+    ),
+    _p(
+        id='chinese_classics_archive', name='中国古典籍・漢籍DB', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='漢籍・古典籍DBです。自動取得は行わず手動保存のみとします。提供元は項目ごとに異なります。',
+    ),
+    _p(
+        id='chinese_epigraphy_db', name='中国石刻・墓誌銘DB', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='石刻・墓誌銘DBです。自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='chinese_government_archive', name='中国政府・党資料DB', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='中国政府・党資料DBです。自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='clarivate_analytics', name='Clarivate 研究分析ツール', kind='tool',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('incites.clarivate.com', 'jcr.clarivate.com'), home_url='https://incites.clarivate.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='研究評価・分析ツールです。本文は持たず、指標の参照と手動保存のみとします。',
+    ),
+    _p(
+        id='clinical_decision_tool', name='診療支援ツール', kind='tool',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.uptodate.com',), home_url='https://www.uptodate.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='診療支援ツールです。本文ダウンロードの対象ではなく、参照と手動保存のみとします。',
+    ),
+    _p(
+        id='cnki', name='CNKI', kind='aggregator',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.cnki.net',), home_url='https://www.cnki.net/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='中国学術文献の集約DBです。公式APIは確認できておらず、機関ブラウザで1件ずつ取得する前提です。',
+    ),
+    _p(
+        id='cognet_publisher', name='CogNet（学術出版社プラットフォーム）', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='学術出版社プラットフォームです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='company_info_open', name='企業開示情報（公開）', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('www.sec.gov', 'disclosure2.edinet-fsa.go.jp'), home_url='https://www.sec.gov/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開開示情報です。公式取得の範囲で扱えます。',
+    ),
+    _p(
+        id='corpus_db', name='言語コーパスDB', kind='dictionary',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='言語コーパスです。検索結果の参照が中心で、本文の自動取得は行いません。',
+    ),
+    _p(
+        id='degruyter', name='De Gruyter', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.degruyter.com',), home_url='https://www.degruyter.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='出版社プラットフォームです。公式TDM APIは確認できておらず機関ブラウザ前提です。',
+    ),
+    _p(
+        id='domestic_dictionary', name='国内辞書・事典DB（単独提供）', kind='dictionary',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='辞書・事典です。項目参照が中心で自動取得は行いません。代表ホストは未確認です。',
+    ),
+    _p(
+        id='domestic_journal_db', name='国内雑誌・記事DB（単独提供）', kind='domestic_db',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='国内雑誌・記事の契約DBです。機関ブラウザで1件ずつ取得する前提です。提供元は項目ごとに異なります。',
+    ),
+    _p(
+        id='domestic_law_db', name='国内法令・判例DB（単独提供）', kind='domestic_db',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='国内法令・判例の契約DBです。自動取得は行わず手動保存のみとします。代表ホストは未確認です。',
+    ),
+    _p(
+        id='domestic_medical_journal_db', name='国内医学雑誌DB（単独提供）', kind='domestic_db',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='国内医学雑誌の契約DBです。機関ブラウザで1件ずつ取得する前提です。',
+    ),
+    _p(
+        id='domestic_newspaper_db', name='国内新聞・ニュースDB（単独提供）', kind='newspaper',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='新聞・ニュースDBです。自動取得は行わず、検索URL生成とメタデータ、手動保存のみとします。',
+    ),
+    _p(
+        id='ebook_domestic', name='国内電子ブックプラットフォーム', kind='ebook',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('kinoden.kinokuniya.co.jp', 'elib.maruzen.co.jp'), home_url='https://kinoden.kinokuniya.co.jp/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='電子ブックです。DRM・閲覧中心のため自動ダウンロードは行わず手動保存のみとします。',
+    ),
+    _p(
+        id='exam_question_db', name='国家試験問題DB（単独提供）', kind='ebook',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='試験問題DBです。自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='financial_data_db', name='金融・企業情報DB', kind='statistics',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.bloomberg.com', 'www.capitaliq.com', 'www.lseg.com'), home_url='https://www.bloomberg.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='金融・企業情報の契約DB／端末です。データの自動取得・書き出しは行わず手動保存のみとします。',
+    ),
+    _p(
+        id='foreign_newspaper_archive', name='海外新聞アーカイブ（単独提供）', kind='newspaper',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='新聞DBです。自動取得は行わず、検索URL生成とメタデータ、手動保存のみとします。提供元は項目ごとに異なります。',
+    ),
+    _p(
+        id='garnier', name='Classiques Garnier Numérique', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.classiques-garnier.com',), home_url='https://www.classiques-garnier.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='出版社プラットフォームです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='german_bibliography_index', name='ドイツ語圏文献索引（単独提供）', kind='index',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='文献索引です。本文は持たず書誌のみを扱います。代表ホストは未確認です。',
+    ),
+    _p(
+        id='german_law_db', name='ドイツ法令・判例DB', kind='domestic_db',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('beck-online.beck.de', 'www.juris.de'), home_url='https://beck-online.beck.de/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='ドイツ法の契約DBです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='government_open_japan', name='国内政府・法令情報（公開）', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('www.e-gov.go.jp', 'kokkai.ndl.go.jp', 'kanpou.npb.go.jp', 'www.courts.go.jp'), home_url='https://www.e-gov.go.jp/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開された政府・法令情報です。個別取得の範囲で扱えます。',
+    ),
+    _p(
+        id='government_primary_archive', name='政府・議会一次資料アーカイブ', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='政府・議会文書アーカイブです。自動取得は行わず手動保存のみとします。提供元は項目ごとに異なります。',
+    ),
+    _p(
+        id='guideline_db', name='診療ガイドライン情報DB', kind='open_db',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='ガイドライン情報です。リンク先の条件を確認し、手動保存を既定とします。',
+    ),
+    _p(
+        id='heinonline', name='HeinOnline', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('heinonline.org',), home_url='https://heinonline.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='法学雑誌プラットフォームです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='icpsr', name='ICPSR', kind='statistics',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='社会調査データです。利用申請・条件確認が必要なため自動取得は行いません。',
+    ),
+    _p(
+        id='institutional_repository', name='機関リポジトリ・機関内リスト', kind='portal',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='機関内リポジトリ・リストです。公開範囲が項目ごとに異なるため、確認のうえ手動保存を既定とします。',
+    ),
+    _p(
+        id='japanknowledge', name='JapanKnowledge Lib', kind='dictionary',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('japanknowledge.com',), home_url='https://japanknowledge.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='辞書・事典の契約DBです。項目参照が中心で自動取得は行いません。',
+    ),
+    _p(
+        id='jove', name='JoVE', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.jove.com',), home_url='https://www.jove.com/',
+        search_url_template='https://www.jove.com/search?q={q}',
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='動画ジャーナルです。視聴が中心で、動画ファイルの自動ダウンロードは行いません。',
+    ),
+    _p(
+        id='korean_academic_db', name='韓国学術DB', kind='aggregator',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.dbpia.co.kr', 'kiss.kstudy.com', 'scholar.kyobobook.co.kr', 'www.riss.kr'), home_url='https://www.dbpia.co.kr/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='韓国学術誌の集約DBです。機関ブラウザで1件ずつ取得する前提です。提供元は項目ごとに異なります。',
+    ),
+    _p(
+        id='learntechlib', name='LearnTechLib', kind='aggregator',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.learntechlib.org',), home_url='https://www.learntechlib.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='教育系デジタルライブラリです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='lexisnexis', name='LexisNexis / Lexis+ / Nexis Uni', kind='aggregator',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.lexisnexis.com', 'advance.lexis.com'), home_url='https://www.lexisnexis.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='法令・判例・新聞の契約DBです。自動取得は行わず、検索URL生成とメタデータ、手動保存のみとします。',
+    ),
+    _p(
+        id='maruzen_digital_archive', name='国内デジタルアーカイブ（丸善系と推測）', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('j-dac.jp',), home_url='https://j-dac.jp/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='国内一次資料アーカイブです。提供元は推測を含むため、自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='materials_fact_db', name='物質・材料・試薬ファクトDB', kind='open_db',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='ファクトデータDBです。本文ダウンロードの対象ではなく、参照と手動保存のみとします。',
+    ),
+    _p(
+        id='mathscinet', name='MathSciNet', kind='index',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('mathscinet.ams.org',), home_url='https://mathscinet.ams.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='数学文献索引です。本文は持たず、書誌から本文経路へ回します。',
+    ),
+    _p(
+        id='music_streaming', name='音楽ストリーミング', kind='tool',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.naxosmusiclibrary.com',), home_url='https://www.naxosmusiclibrary.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='音楽ストリーミングです。ダウンロードの対象ではなく参照のみとします。',
+    ),
+    _p(
+        id='national_geographic_archive', name='National Geographic Archive', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.nationalgeographic.com',), home_url='https://www.nationalgeographic.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='雑誌アーカイブです。自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='ndl_digital', name='国立国会図書館デジタル系', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('dl.ndl.go.jp', 'ndlsearch.ndl.go.jp', 'id.ndl.go.jp'), home_url='https://dl.ndl.go.jp/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開デジタルコレクション・書誌です。送信・閲覧制限のある資料は手動保存へ落とします。',
+    ),
+    _p(
+        id='open_fulltext_archive', name='公開全文アーカイブ', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('www.hathitrust.org', 'www.biodiversitylibrary.org'), home_url='https://www.hathitrust.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開全文アーカイブです。権利状態を確認し、公開分のみ取得します。',
+    ),
+    _p(
+        id='open_index_api', name='公開学術索引・検索', kind='index',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('scholar.google.com', 'www.eric.ed.gov', 'www.osti.gov'), home_url='https://scholar.google.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開索引です。メタデータ取得が中心で、本文はリンク先のOA版へ回します。',
+    ),
+    _p(
+        id='ovid', name='Ovid', kind='aggregator',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('ovidsp.ovid.com',), home_url='https://ovidsp.ovid.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='医学系集約プラットフォームです。電子ブックは閲覧中心で自動ダウンロードは行いません。',
+    ),
+    _p(
+        id='patent_open', name='特許情報（公開）', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('worldwide.espacenet.com', 'patents.google.com', 'www.j-platpat.inpit.go.jp', 'patentscope.wipo.int'), home_url='https://worldwide.espacenet.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開特許DBです。公式検索・個別取得の範囲で扱えます。一括取得は行いません。',
+    ),
+    _p(
+        id='pressreader', name='PressReader', kind='newspaper',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.pressreader.com',), home_url='https://www.pressreader.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='新聞閲覧サービスです。自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='project_muse', name='Project MUSE', kind='aggregator',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='学術雑誌プラットフォームです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='quanguo_baokan_suoyin', name='全国報刊索引', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.cnbksy.com',), home_url='https://www.cnbksy.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='近代中国定期刊行物・新聞アーカイブです。新聞系のため自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='readex_newsbank', name='Readex / NewsBank', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.readex.com', 'infoweb.newsbank.com'), home_url='https://www.readex.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='新聞・一次資料アーカイブです。自動取得は行わず、検索URL生成とメタデータ、手動保存のみとします。',
+    ),
+    _p(
+        id='reference_dictionary_biography', name='人名事典・専門事典（単独提供）', kind='dictionary',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='人名事典・専門事典です。項目参照が中心で自動取得は行いません。提供元は項目ごとに異なります。',
+    ),
+    _p(
+        id='repository_open_japan', name='国内公開リポジトリ・論文索引', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開リポジトリ・索引です。公開分のみ取得し、本文リンク先の条件を確認します。',
+    ),
+    _p(
+        id='research_info_open', name='研究情報（公開）', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('kaken.nii.ac.jp', 'researchmap.jp', 'jglobal.jst.go.jp'), home_url='https://kaken.nii.ac.jp/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開研究情報です。公式検索・APIの範囲でメタデータを取得できます。本文は持ちません。',
+    ),
+    _p(
+        id='sae', name='SAE MOBILUS / Technical Papers', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.sae.org',), home_url='https://www.sae.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='学協会テクニカルペーパーです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='scholarly_ebook_archive', name='学術電子ブック・著作集アーカイブ', kind='ebook',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='電子ブック・著作集です。閲覧中心のため自動ダウンロードは行いません。提供元は項目ごとに異なります。',
+    ),
+    _p(
+        id='spie', name='SPIE Digital Library', kind='publisher',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.spiedigitallibrary.org',), home_url='https://www.spiedigitallibrary.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='学協会出版プラットフォームです。機関ブラウザ前提です。',
+    ),
+    _p(
+        id='statistics_domestic_contract', name='契約統計・地域データDB', kind='statistics',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='国内統計の契約DBです。自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='statistics_open', name='国際機関・政府統計（公開）', kind='statistics',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('data.worldbank.org', 'www.imf.org', 'data-explorer.oecd.org', 'comtradeplus.un.org'), home_url='https://data.worldbank.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開統計です。公式ダウンロード・APIの範囲で取得できます。',
+    ),
+    _p(
+        id='tkc_law', name='TKCローライブラリー', kind='domestic_db',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('www.tkc.jp',), home_url='https://www.tkc.jp/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='国内法学DBです。機関ブラウザで1件ずつ取得する前提です。',
+    ),
+    _p(
+        id='video_collection', name='動画コレクション', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.bbc.co.uk',), home_url='https://www.bbc.co.uk/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='動画アーカイブです。ダウンロードの対象ではなく視聴と手動保存のみとします。',
+    ),
+    _p(
+        id='westlaw', name='Westlaw', kind='domestic_db',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('www.westlawjapan.com', '1.next.westlaw.com'), home_url='https://www.westlawjapan.com/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='法令・判例の契約DBです。自動取得は行わず手動保存のみとします。',
+    ),
+    _p(
+        id='world_bank_open', name='World Bank 公開文書・リポジトリ', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('documents.worldbank.org', 'openknowledge.worldbank.org'), home_url='https://documents.worldbank.org/',
+        search_url_template=None,
+        article_url_template=None, pdf_url_template=None,
+        template_verification='unverified',
+        notes='公開文書・リポジトリです。公式取得の範囲で扱えます。',
+    ),
+    _p(
+        id='clinicalkey', name='ClinicalKey', kind='aggregator',
+        primary_route='institutional_browser', manual_only=False,
+        hosts=('clinicalkey.com',), home_url='https://clinicalkey.com/',
+        search_url_template=None,
+        article_url_template=None,
+        pdf_url_template=None,
+        template_verification='unverified',
+        notes="カタログ由来の追加系統。安定した検索ディープリンクが無い場合は大学図書館データベース一覧から入る。",
+    ),
+    _p(
+        id='nexis_uni', name='Nexis Uni', kind='aggregator',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=('advance.lexis.com',), home_url='https://advance.lexis.com/',
+        search_url_template=None,
+        article_url_template=None,
+        pdf_url_template=None,
+        template_verification='unverified',
+        notes="カタログ由来の追加系統。安定した検索ディープリンクが無い場合は大学図書館データベース一覧から入る。",
+    ),
+    _p(
+        id='zhonghua_shike', name='中華石刻数拠庫', kind='archive',
+        primary_route='manual_inbox', manual_only=True,
+        hosts=(), home_url=None,
+        search_url_template=None,
+        article_url_template=None,
+        pdf_url_template=None,
+        template_verification='unverified',
+        notes="カタログ由来の追加系統。安定した検索ディープリンクが無い場合は大学図書館データベース一覧から入る。",
+    ),
+    _p(
+        id='eric', name='ERIC', kind='open_db',
+        primary_route='oa_fetch', manual_only=False,
+        hosts=('eric.ed.gov',), home_url='https://eric.ed.gov/',
+        search_url_template='https://eric.ed.gov/?q={q}',
+        article_url_template='https://eric.ed.gov/?id={eric_id}',
+        pdf_url_template='https://files.eric.ed.gov/fulltext/{eric_id}.pdf',
+        template_verification='verified_observed',
+        notes="カタログ由来の追加系統。安定した検索ディープリンクが無い場合は大学図書館データベース一覧から入る。",
+    ),
+)
+
+# 本文・PDF URL テンプレート（調査記録 research 側の根拠に基づく。未検証は明記）
+_ARTICLE_PDF_TEMPLATES: dict[str, tuple[str | None, str | None, str]] = {
+    'elsevier_sciencedirect': ('https://www.sciencedirect.com/science/article/pii/{pii}', 'https://api.elsevier.com/content/article/doi/{doi}?httpAccept=application/pdf', 'verified_observed'),
+    'springer_nature': ('https://link.springer.com/article/{doi}', 'https://link.springer.com/content/pdf/{doi}.pdf', 'verified_observed'),
+    'wiley': ('https://onlinelibrary.wiley.com/doi/full/{doi}', 'https://api.wiley.com/onlinelibrary/tdm/v1/articles/{doi_url_encoded}', 'verified_observed'),
+    'taylor_francis': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'sage': ('https://journals.sagepub.com/doi/{doi}', 'https://journals.sagepub.com/doi/pdf/{doi}', 'verified_observed'),
+    'oxford_academic': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'cambridge_core': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'ieee_xplore': ('https://ieeexplore.ieee.org/document/{article_number}', 'https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber={article_number}', 'verified_observed'),
+    'acm_dl': ('https://dl.acm.org/doi/{doi}', 'https://dl.acm.org/doi/pdf/{doi}', 'verified_observed'),
+    'jstor': ('https://www.jstor.org/stable/{stable_id}', 'https://www.jstor.org/stable/pdf/{stable_id}.pdf', 'unverified'),
+    'ebscohost': ('https://search.ebscohost.com/login.aspx?direct=true&db={db_code}&AN={accession_number}&site=ehost-live', None, 'verified_observed'),
+    'proquest': ('https://www.proquest.com/docview/{docview_id}', None, 'verified_observed'),
+    'gale': (None, None, 'unverified'),
+    'web_of_science': (None, None, 'unverified'),
+    'scopus': (None, None, 'unverified'),
+    'pubmed_pmc': ('https://pubmed.ncbi.nlm.nih.gov/{pmid}/', 'https://pmc.ncbi.nlm.nih.gov/articles/PMC{pmcid}/pdf/', 'verified_observed'),
+    'cinii': ('https://cir.nii.ac.jp/crid/{crid}', None, 'verified_observed'),
+    'jstage': ('https://www.jstage.jst.go.jp/article/{journal_code}/{volume}/{issue}/{article_id}/_article/-char/ja', 'https://www.jstage.jst.go.jp/article/{journal_code}/{volume}/{issue}/{article_id}/_pdf/-char/ja', 'verified_observed'),
+    'nikkei_telecon': (None, None, 'unverified'),
+    'asahi_cross_search': (None, None, 'unverified'),
+    'ichushi': (None, None, 'unverified'),
+    'jdream': (None, None, 'unverified'),
+    'nature': ('https://www.nature.com/articles/{doi_suffix}', 'https://www.nature.com/articles/{doi_suffix}.pdf', 'verified_observed'),
+    'cell_press': ('https://www.cell.com/{journal_slug}/fulltext/{pii}', 'https://api.elsevier.com/content/article/doi/{doi}?httpAccept=application/pdf', 'unverified'),
+    'acs': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'rsc': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'iop': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'aip': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'aps': ('https://journals.aps.org/{journal_code}/abstract/{doi}', 'https://journals.aps.org/{journal_code}/pdf/{doi}', 'verified_observed'),
+    'science_aaas': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'pnas': ('https://www.pnas.org/doi/{doi}', 'https://www.pnas.org/doi/pdf/{doi}', 'verified_observed'),
+    'bmj': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'nejm': ('https://doi.org/{doi}', None, 'verified_observed'),
+    'arxiv': ('https://arxiv.org/abs/{arxiv_id}', 'https://arxiv.org/pdf/{arxiv_id}', 'verified_observed'),
+    'yomidas': (None, None, 'unverified'),
+    'maisaku': (None, None, 'unverified'),
+    'medical_online': (None, None, 'unverified'),
+    'db_navi': (None, None, 'unverified'),
+    'cnki': (None, None, 'unverified'),
+    'lexisnexis_lexisplus': (None, None, 'unverified'),
+    'nexis_uni': (None, None, 'unverified'),
+    'ovid': (None, None, 'unverified'),
+    'clinicalkey': (None, None, 'unverified'),
+    'jove': (None, None, 'unverified'),
+    'brill': ('https://doi.org/{doi}', None, 'unverified'),
+    'japanknowledge_lib': (None, None, 'unverified'),
+    'kinoden': (None, None, 'unverified'),
+    'tkc_law_library': (None, None, 'unverified'),
+    'cas_scifinder': (None, None, 'unverified'),
+    'sp_capital_iq': (None, None, 'unverified'),
+    'lseg_workspace': (None, None, 'unverified'),
+    'readex': (None, None, 'unverified'),
+    'quanguo_baokan_suoyin': (None, None, 'unverified'),
+    'zhonghua_shike': (None, None, 'unverified'),
+    'clinicaltrials_gov': ('https://clinicaltrials.gov/study/{nct_id}', None, 'verified_observed'),
+    'world_bank_open_data': ('https://data.worldbank.org/indicator/{indicator_code}', None, 'verified_observed'),
+    'eric': ('https://eric.ed.gov/?id={eric_id}', 'https://files.eric.ed.gov/fulltext/{eric_id}.pdf', 'verified_observed'),
+}
+PLATFORMS = tuple(
+    p._replace(article_url_template=_ARTICLE_PDF_TEMPLATES[p.id][0],
+               pdf_url_template=_ARTICLE_PDF_TEMPLATES[p.id][1],
+               template_verification=_ARTICLE_PDF_TEMPLATES[p.id][2])
+    if p.id in _ARTICLE_PDF_TEMPLATES else p for p in PLATFORMS)
+
+_BY_ID = {p.id: p for p in PLATFORMS}
+
+
+def _norm_key(text: str) -> str:
+    """照合用に小文字化・空白と記号の揺れを吸収する。"""
+    s = unicodedata.normalize("NFKC", text).lower()
+    return re.sub(r"[\s\-_/・&]+", "", s)
+
+
+def find_platform_by_name(name: str) -> Platform | None:
+    """id・表示名・エイリアスの完全一致（正規化後）で引く。部分一致はしない。"""
+    key = _norm_key(name)
+    if not key:
+        return None
+    for p in PLATFORMS:
+        if key in {_norm_key(p.id), _norm_key(p.name)}:
+            return p
+        if any(key == _norm_key(a) for a in p.aliases):
+            return p
+    return None
+
+
+def find_platform_by_host(host: str) -> Platform | None:
+    host = host.lower().rstrip(".")
+    best: Platform | None = None
+    best_len = -1
+    for p in PLATFORMS:
+        for h in p.hosts:
+            if (host == h or host.endswith("." + h)) and len(h) > best_len:
+                best, best_len = p, len(h)
+    return best
+
+
+def find_platform_by_doi(doi: str) -> Platform | None:
+    for p in PLATFORMS:
+        if any(doi.startswith(prefix) for prefix in p.doi_prefixes):
+            return p
+    return None
+
+
+def platform_catalog_search(query: str | None = None,
+                            route: str | None = None,
+                            profile: dict[str, object] | None = None) -> list[Platform]:
+    """埋め込みプラットフォーム表を検索する。profile 指定時はその機関の系統だけ。"""
+    allowed = profile_platform_ids(profile) if profile else None
+    out = []
+    q = _norm_key(query) if query else ""
+    for p in PLATFORMS:
+        if allowed is not None and p.id not in allowed:
+            continue
+        if route and p.primary_route != route:
+            continue
+        if q:
+            hay = _norm_key(" ".join(
+                [p.id, p.name, p.kind, *p.aliases, *p.hosts, *p.doi_prefixes]))
+            if q not in hay:
+                continue
+        out.append(p)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 大学図書館データベース一覧カタログ（426 件）と出版社経路データ
+# ---------------------------------------------------------------------------
+
+_DATA_DIR = Path(__file__).resolve().parent.parent / "references"
+CATALOG_FILE = _DATA_DIR / "db-catalog.json"
+PUBLISHER_ROUTES_FILE = _DATA_DIR / "publisher-routes.json"
+
+ROUTE_HINT_TO_ROUTE = {
+    "oa_free": ROUTE_OA,
+    "official_api_possible": ROUTE_OA,
+    "institutional_browser": ROUTE_INST,
+    "manual_only": ROUTE_MANUAL,
+    "non_article": ROUTE_MANUAL,
+}
+ROUTE_TO_HINTS = {
+    ROUTE_OA: ("oa_free", "official_api_possible"),
+    ROUTE_INST: ("institutional_browser",),
+    ROUTE_MANUAL: ("manual_only", "non_article"),
+    ROUTE_TDM: (),
+    ROUTE_UNSUPPORTED: (),
+}
+
+
+@functools.lru_cache(maxsize=1)
+def load_catalog() -> tuple[dict[str, object], ...]:
+    """426 件カタログを読む。読めなければ空（fail-closed で計画は保守的になる）。"""
+    try:
+        data = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ()
+    entries = data.get("entries") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return ()
+    return tuple(e for e in entries if isinstance(e, dict) and e.get("title"))
+
+
+@functools.lru_cache(maxsize=1)
+def load_publisher_routes() -> tuple[dict[str, object], ...]:
+    try:
+        data = json.loads(PUBLISHER_ROUTES_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ()
+    routes = data.get("routes") if isinstance(data, dict) else data
+    if not isinstance(routes, list):
+        return ()
+    return tuple(r for r in routes if isinstance(r, dict) and r.get("id"))
+
+
+def catalog_search(query: str | None = None, route: str | None = None,
+                   route_hint: str | None = None,
+                   profile: dict[str, object] | None = None) -> list[dict[str, object]]:
+    """カタログを検索する。profile 指定時はその機関で利用可能な DB だけ（独自 DB 含む）。"""
+    hints: tuple[str, ...] | None = None
+    if route_hint:
+        hints = (route_hint,)
+    elif route:
+        hints = ROUTE_TO_HINTS.get(route, ())
+    q = _norm_key(query) if query else ""
+    out: list[dict[str, object]] = []
+    for e in (profile_catalog_entries(profile) if profile else load_catalog()):
+        if hints is not None and e.get("route_hint") not in hints:
+            continue
+        if q:
+            hay = _norm_key(" ".join([
+                str(e.get("title") or ""), str(e.get("subtitle") or ""),
+                str(e.get("platform") or ""), str(e.get("platform_family") or ""), str(e.get("route_hint") or ""),
+                " ".join(e.get("material_types") or []),
+                " ".join(e.get("fields") or []),
+                " ".join(e.get("icons") or []),
+            ]))
+            if q not in hay:
+                continue
+        out.append(e)
+    return out
+
+
+def find_catalog_entry(name: str,
+                       profile: dict[str, object] | None = None) -> dict[str, object] | None:
+    """DB 題名の完全一致、次に部分一致（最短題名を優先）で引く。"""
+    key = _norm_key(name)
+    if not key:
+        return None
+    entries = profile_catalog_entries(profile) if profile else load_catalog()
+    for e in entries:
+        if _norm_key(str(e["title"])) == key:
+            return e
+    partial = [e for e in entries
+               if key in _norm_key(str(e["title"]))
+               or _norm_key(str(e["title"])) in key]
+    if not partial:
+        return None
+    partial.sort(key=lambda e: len(str(e["title"])))
+    return partial[0]
+
+
+_CATALOG_PLATFORM_MAP = {
+    "ebscohost": "ebscohost", "ebsco": "ebscohost", "proquest": "proquest",
+    "gale primary sources": "gale", "gale literature": "gale",
+    "gale power search": "gale", "gale ebooks": "gale",
+    "cinii": "cinii", "j-stage": "jstage", "ieee xplore": "ieee_xplore",
+    "jstor": "jstor", "web of science": "web_of_science", "wiley": "wiley",
+    "arxiv": "arxiv", "clinicalkey": "clinicalkey",
+    "ovid": None, "cnki": None,
+}
+_TITLE_PLATFORM_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("acm digital library", "acm_dl"), ("日経テレコン", "nikkei_telecon"),
+    ("朝日新聞クロスサーチ", "asahi_cross_search"), ("ヨミダス", "yomidas"),
+    ("毎索", "maisaku"), ("メディカルオンライン", "medical_online"),
+    ("医中誌", "ichushi"), ("jdream", "jdream"),
+    ("science direct", "elsevier_sciencedirect"), ("sciencedirect", "elsevier_sciencedirect"),
+    ("springer", "springer_nature"), ("taylor & francis", "taylor_francis"),
+    ("cambridge", "cambridge_core"), ("oxford", "oxford_academic"),
+    ("scopus", "scopus"), ("pubmed", "pubmed_pmc"), ("cinii", "cinii"),
+    ("j-stage", "jstage"), ("arxiv", "arxiv"), ("jstor", "jstor"),
+    ("ebsco", "ebscohost"), ("proquest", "proquest"), ("gale", "gale"),
+)
+
+
+def platform_for_catalog_entry(entry: dict[str, object]) -> Platform | None:
+    family = str(entry.get("platform_family") or "").strip()
+    if family in _BY_ID:
+        return _BY_ID[family]
+    plat = str(entry.get("platform") or "").strip().lower()
+    if plat in _CATALOG_PLATFORM_MAP:
+        pid = _CATALOG_PLATFORM_MAP[plat]
+        return _BY_ID.get(pid) if pid else None
+    title = str(entry.get("title") or "").lower()
+    if "springermaterials" in title.replace(" ", ""):  # SpringerLink とは別サイト
+        return None
+    for kw, pid in _TITLE_PLATFORM_KEYWORDS:
+        if kw in title:
+            return _BY_ID.get(pid)
+    return None
+
+
+_PUBLISHER_ROUTE_ID = {
+    "elsevier_sciencedirect": "elsevier_sciencedirect",
+    "springer_nature": "springer_nature", "wiley": "wiley",
+    "taylor_francis": "taylor_francis", "sage": "sage",
+    "oxford_academic": "oxford_academic", "cambridge_core": "cambridge_core",
+    "nature": "nature", "cell_press": "cell_press",
+    "ieee_xplore": "ieee-xplore", "acm_dl": "acm-digital-library",
+    "acs": "acs-publications", "rsc": "rsc", "iop": "iop-publishing",
+    "aip": "aip-publishing", "aps": "aps", "science_aaas": "science-aaas",
+    "pnas": "pnas", "jstor": "jstor", "ebscohost": "ebscohost",
+    "proquest": "proquest", "gale": "gale",
+    "web_of_science": "web_of_science", "scopus": "scopus",
+    "bmj": "bmj", "nejm": "nejm", "nikkei_telecon": "nikkei-telecom",
+    "asahi_cross_search": "asahi-xsearch", "yomidas": "yomidas",
+    "maisaku": "maisaku", "cinii": "cinii-research", "jstage": "jstage",
+    "medical_online": "medical-online", "ichushi": "ichushi-web",
+}
+
+
+def publisher_route_for(platform: Platform | None) -> dict[str, object] | None:
+    if platform is None:
+        return None
+    rid = _PUBLISHER_ROUTE_ID.get(platform.id)
+    if not rid:
+        return None
+    for r in load_publisher_routes():
+        if r.get("id") == rid:
+            out = {k: r.get(k) for k in
+                   ("id", "name", "route", "automation_allowed", "api_env",
+                    "auth", "notes", "source_urls")}
+            # データ側のキー名は search_url_template だが、{doi} 入りは本文着地 URL である。
+            tpl = str(r.get("search_url_template") or "")
+            out["article_url_template"] = tpl if "{doi}" in tpl else None
+            return out
+    return None
+
+
+def platform_dict(p: Platform) -> dict[str, object]:
+    return {
+        "id": p.id,
+        "name": p.name,
+        "kind": p.kind,
+        "primary_route": p.primary_route,
+        "aliases": list(p.aliases),
+        "hosts": list(p.hosts),
+        "doi_prefixes": list(p.doi_prefixes),
+        "home_url": p.home_url,
+        "search_url_template": p.search_url_template,
+        "article_url_template": p.article_url_template,
+        "pdf_url_template": p.pdf_url_template,
+        "template_verification": p.template_verification,
+        "tdm_env": list(p.tdm_env),
+        "optional_env": list(p.optional_env),
+        "manual_only": p.manual_only,
+        "warnings": list(p.warnings),
+        "notes": p.notes,
+    }
+
+
+def build_search_url(platform: Platform, query: str) -> str | None:
+    if not platform.search_url_template:
+        return None
+    return platform.search_url_template.replace(
+        "{q}", urllib.parse.quote(query, safe=""))
+
+
+def build_template_url(template: str | None, **identifiers: str) -> str | None:
+    """本文・PDF URL テンプレートの識別子を埋める。未指定の識別子が残れば None。"""
+    if not template:
+        return None
+    out = template
+    for key, value in identifiers.items():
+        if value:
+            out = out.replace("{" + key + "}", urllib.parse.quote(value, safe="/"))
+            out = out.replace("{" + key + "_url_encoded}",
+                              urllib.parse.quote(value, safe=""))
+    if "{" in out:
+        return None
+    return out
+
+
+def build_article_url(platform: Platform, doi: str | None = None) -> str | None:
+    if not doi:
+        return None
+    suffix = doi.split("/", 1)[1] if "/" in doi else doi
+    return build_template_url(platform.article_url_template, doi=doi,
+                              doi_suffix=suffix)
+
+
+def build_pdf_url(platform: Platform, doi: str | None = None) -> str | None:
+    """PDF URL の一般形。manual-only 系統では常に None（自動取得経路を作らない）。"""
+    if platform.manual_only or not doi:
+        return None
+    suffix = doi.split("/", 1)[1] if "/" in doi else doi
+    return build_template_url(platform.pdf_url_template, doi=doi,
+                              doi_suffix=suffix)
+
+
+def build_proxy_url(proxy_template: str | None, target_url: str) -> str | None:
+    """機関プロキシ経由 URL を組み立てる。
+
+    プロキシ基底はユーザーが設定する値であり、特定機関のドメインは
+    コードに埋め込まない。テンプレート例（プレースホルダ）:
+    https://ezproxy.example.ac.jp/login?url={url_encoded}
+    https://go.openathens.net/redirector/example.ac.jp?url={url_encoded}
+    {url} はそのまま、{url_encoded} はパーセント符号化して入れる。
+    """
+    if not proxy_template or "{url" not in proxy_template:
+        return None
+    try:
+        if validate_url(target_url, "--url") is None:
+            return None
+    except Reject:
+        return None
+    out = proxy_template.replace(
+        "{url_encoded}", urllib.parse.quote(target_url, safe=""))
+    out = out.replace("{url}", target_url)
+    try:
+        return validate_url(out, "--proxy-template")
+    except Reject:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 入力検証（fail-closed）
+# ---------------------------------------------------------------------------
+
+class Reject(ValueError):
+    """境界拒否。route_type=unsupported の JSON にして終了コード 3 で返す。"""
+
+
+def _clean_text(value: str | None, field: str, *, max_len: int = 500) -> str | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > max_len or _UNSAFE_TEXT.search(text):
+        raise Reject(f"{field} に使えない文字が含まれているか、長すぎます")
+    return text
+
+
+def normalize_doi(raw: str | None) -> str | None:
+    text = _clean_text(raw, "--doi", max_len=300)
+    if text is None:
+        return None
+    low = text.lower()
+    for prefix in ("https://doi.org/", "http://doi.org/", "doi.org/", "doi:"):
+        if low.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    text = urllib.parse.unquote(text).strip().rstrip(".")
+    if not _DOI_RE.match(text):
+        raise Reject(f"DOI の形が不正です: {raw!r}")
+    return text.lower()
+
+
+def validate_url(raw: str | None, field: str = "--url") -> str | None:
+    text = _clean_text(raw, field, max_len=2000)
+    if text is None:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(text)
+        host = parts.hostname
+        _ = parts.port  # 不正ポートはここで ValueError
+    except ValueError:
+        raise Reject(f"{field} の URL が不正です") from None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        raise Reject(f"{field} は http(s) URL のみ受け付けます")
+    if parts.username or parts.password:
+        raise Reject(f"{field} に認証情報を含めないでください")
+    host_l = host.lower().rstrip(".")
+    if host_l == "localhost" or host_l.endswith(".local"):
+        raise Reject(f"{field} が手元・内側の宛先を指しています")
+    try:
+        ip = ipaddress.ip_address(host_l)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_private or ip.is_loopback or ip.is_link_local
+                           or ip.is_reserved or ip.is_unspecified):
+        raise Reject(f"{field} が手元・内側の宛先を指しています")
+    labels = set(re.split(r"[.\-]", host_l))
+    if labels & _PIRATE_LABELS or any(
+            lab in host_l for lab in ("sci-hub", "annas-archive", "z-library")):
+        raise Reject("海賊版サイトへの経路は作りません")
+    return text
+
+
+
+# ---------------------------------------------------------------------------
+# 機関プロファイル（所属に依存しない DB 設定）
+# ---------------------------------------------------------------------------
+# 利用者が自分の機関ごとに JSON で定義する。特定機関の名前・ドメインは
+# コードにもサンプルにも埋め込まない（サンプルは example.org のみ）。
+# 形式:
+#   {"default": "my-library",
+#    "profiles": [{"id": "my-library", "name": "表示名（任意）",
+#                  "proxy_template": "https://ezproxy.example.org/login?url={url_encoded}",
+#                  "platforms": ["ebscohost", "proquest"],
+#                  "databases": ["カタログ題名", {"title": "題名",
+#                                 "entry_url": "https://example.org/db"}],
+#                  "custom_databases": [{"title": "独自 DB", "platform_family": "gale",
+#                                        "entry_url": "https://example.org/custom",
+#                                        "manual_only": false}],
+#                  "entry_url_overrides": {"カタログ題名": "https://example.org/entry"}}]}
+# 単一プロファイルのオブジェクト（{"id": ..., "platforms": [...]}) も受け付ける。
+# databases / platforms のどちらも無ければ「プロキシだけの設定」として全件を対象にする。
+# manual-only の分類はプロファイルで弱められない（custom で false にしても
+# 系統が manual-only なら manual-only のまま）。
+
+INSTITUTION_PROFILE_FILE_ENV = "IMOZURU_INSTITUTION_PROFILE_FILE"
+INSTITUTION_ID_ENV = "IMOZURU_INSTITUTION_ID"
+
+
+def _profile_str_list(value: object, field: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise Reject(f"機関プロファイルの {field} は文字列の配列にしてください")
+    return [v.strip() for v in value if v.strip()]
+
+
+def normalize_institution_profile(raw: object) -> dict[str, object]:
+    """機関プロファイル 1 件を検証・正規化する。不正なら Reject（fail-closed）。"""
+    if not isinstance(raw, dict):
+        raise Reject("機関プロファイルは JSON オブジェクトにしてください")
+    pid = _clean_text(str(raw.get("id") or ""), "institution id", max_len=100)
+    if not pid or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,99}", pid):
+        raise Reject("機関プロファイルの id は英数字・ハイフン・アンダースコアで指定してください")
+    name = _clean_text(str(raw.get("name") or pid), "institution name", max_len=200)
+    proxy = raw.get("proxy_template")
+    if proxy is not None:
+        proxy = _clean_text(str(proxy), "proxy_template", max_len=2000)
+        if proxy and "{url" not in proxy:
+            raise Reject("proxy_template には {url} または {url_encoded} が必要です")
+        if proxy and build_proxy_url(proxy, "https://example.org/") is None:
+            raise Reject("proxy_template が http(s) URL の形になっていません")
+    platforms = _profile_str_list(raw.get("platforms"), "platforms")
+    unknown = [x for x in platforms if x not in _BY_ID]
+    if unknown:
+        raise Reject(f"機関プロファイルの platforms に未知の系統があります: {unknown}")
+    databases: list[dict[str, object]] = []
+    raw_dbs = raw.get("databases") or []
+    if not isinstance(raw_dbs, list):
+        raise Reject("機関プロファイルの databases は配列にしてください")
+    for item in raw_dbs:
+        if isinstance(item, str):
+            databases.append({"title": _clean_text(item, "databases.title", max_len=300)})
+        elif isinstance(item, dict):
+            databases.append({
+                "title": _clean_text(str(item.get("title") or ""), "databases.title", max_len=300),
+                "entry_url": validate_url(str(item["entry_url"]), "databases.entry_url")
+                if item.get("entry_url") else None,
+            })
+        else:
+            raise Reject("機関プロファイルの databases は題名か {title, entry_url} にしてください")
+    if any(not d["title"] for d in databases):
+        raise Reject("機関プロファイルの databases に題名の無い項目があります")
+    custom: list[dict[str, object]] = []
+    raw_custom = raw.get("custom_databases") or []
+    if not isinstance(raw_custom, list):
+        raise Reject("機関プロファイルの custom_databases は配列にしてください")
+    for item in raw_custom:
+        if not isinstance(item, dict):
+            raise Reject("custom_databases は {title, platform_family, entry_url} にしてください")
+        title = _clean_text(str(item.get("title") or ""), "custom_databases.title", max_len=300)
+        if not title:
+            raise Reject("custom_databases に題名の無い項目があります")
+        family = str(item.get("platform_family") or "").strip() or None
+        plat = _BY_ID.get(family) if family else None
+        manual = bool(item.get("manual_only")) or bool(plat and plat.manual_only)
+        custom.append({
+            "title": title,
+            "platform_family": family,
+            "entry_url": validate_url(str(item["entry_url"]), "custom_databases.entry_url")
+            if item.get("entry_url") else None,
+            "manual_only": manual,
+        })
+    overrides: dict[str, str] = {}
+    raw_over = raw.get("entry_url_overrides") or {}
+    if not isinstance(raw_over, dict):
+        raise Reject("entry_url_overrides は {題名: URL} にしてください")
+    for k, v in raw_over.items():
+        url = validate_url(str(v), "entry_url_overrides")
+        if url:
+            overrides[_norm_key(str(k))] = url
+    return {"id": pid, "name": name, "proxy_template": proxy or None,
+            "platforms": platforms, "databases": databases,
+            "custom_databases": custom, "entry_url_overrides": overrides}
+
+
+def load_institution_profile(path: str | None = None,
+                             profile_id: str | None = None) -> dict[str, object] | None:
+    """機関プロファイルを読む。未指定なら環境変数、それも無ければ None（全件対象）。"""
+    file = path or os.environ.get(INSTITUTION_PROFILE_FILE_ENV, "").strip() or None
+    wanted = profile_id or os.environ.get(INSTITUTION_ID_ENV, "").strip() or None
+    if not file:
+        if wanted:
+            raise Reject(f"{INSTITUTION_ID_ENV} だけでは機関を特定できません。"
+                         f"{INSTITUTION_PROFILE_FILE_ENV} か --institution-profile も指定してください")
+        return None
+    try:
+        data = json.loads(Path(os.path.expanduser(file)).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise Reject(f"機関プロファイルを読めません: {file} ({exc.__class__.__name__})") from None
+    if isinstance(data, dict) and isinstance(data.get("profiles"), list):
+        profiles = [normalize_institution_profile(p) for p in data["profiles"]]
+        if not profiles:
+            raise Reject("機関プロファイルが 1 件もありません")
+        wanted = wanted or str(data.get("default") or "") or None
+        if wanted:
+            for prof in profiles:
+                if prof["id"] == wanted:
+                    return prof
+            raise Reject(f"機関プロファイル {wanted!r} がありません"
+                         f"（あるのは {[p['id'] for p in profiles]}）")
+        if len(profiles) == 1:
+            return profiles[0]
+        raise Reject("機関プロファイルが複数あります。--institution か "
+                     f"{INSTITUTION_ID_ENV}、または default で選んでください")
+    prof = normalize_institution_profile(data)
+    if wanted and prof["id"] != wanted:
+        raise Reject(f"機関プロファイル {wanted!r} がありません（あるのは {[prof['id']]}）")
+    return prof
+
+
+def profile_catalog_entries(profile: dict[str, object]) -> list[dict[str, object]]:
+    """その機関で利用可能な DB だけを返す（カタログ選択＋独自 DB、入口 URL 上書き付き）。"""
+    platforms = set(profile.get("platforms") or [])  # type: ignore[arg-type]
+    chosen = { _norm_key(str(d["title"])): d for d in profile.get("databases") or [] }  # type: ignore[union-attr]
+    restrict = bool(platforms or chosen)
+    overrides = profile.get("entry_url_overrides") or {}
+    out: list[dict[str, object]] = []
+    for entry in load_catalog():
+        family = str(entry.get("platform_family") or "")
+        hit = chosen.get(_norm_key(str(entry.get("title") or "")))
+        if restrict and not hit and family not in platforms:
+            continue
+        e = dict(entry)
+        entry_url = (hit or {}).get("entry_url") or overrides.get(_norm_key(str(e.get("title") or "")))  # type: ignore[union-attr]
+        if entry_url:
+            e["entry_url"] = entry_url
+        e["institution_id"] = profile["id"]
+        out.append(e)
+    for c in profile.get("custom_databases") or []:  # type: ignore[union-attr]
+        plat = _BY_ID.get(str(c.get("platform_family") or ""))
+        manual = bool(c.get("manual_only")) or bool(plat and plat.manual_only)
+        out.append({
+            "title": c["title"], "subtitle": None,
+            "platform": plat.name if plat else None,
+            "platform_family": c.get("platform_family"),
+            "entry_url": c.get("entry_url"),
+            "route_hint": "manual_only" if manual else "institutional_browser",
+            "route": ROUTE_MANUAL if manual else (plat.primary_route if plat else ROUTE_INST),
+            "fulltext_route": ROUTE_MANUAL if manual else (plat.primary_route if plat else ROUTE_INST),
+            "manual_only": manual, "search_possible": True,
+            "route_reason": "機関プロファイルの独自 DB",
+            "material_types": [], "fields": [], "icons": [],
+            "institution_id": profile["id"], "custom": True,
+        })
+    return out
+
+
+def profile_platform_ids(profile: dict[str, object] | None) -> set[str] | None:
+    """その機関で利用可能な系統 id の集合。制限が無ければ None（全系統）。"""
+    if not profile:
+        return None
+    platforms = set(profile.get("platforms") or [])  # type: ignore[arg-type]
+    chosen = profile.get("databases") or []
+    if not platforms and not chosen:
+        return None
+    ids = set(platforms)
+    for entry in profile_catalog_entries(profile):
+        family = str(entry.get("platform_family") or "")
+        if family in _BY_ID:
+            ids.add(family)
+        else:
+            plat = platform_for_catalog_entry(entry)
+            if plat:
+                ids.add(plat.id)
+    return ids
+
+
+def profile_summary(profile: dict[str, object] | None) -> dict[str, object] | None:
+    if not profile:
+        return None
+    ids = profile_platform_ids(profile)
+    return {"id": profile["id"], "name": profile["name"],
+            "proxy_template_configured": bool(profile.get("proxy_template")),
+            "databases": len(profile_catalog_entries(profile)),
+            "platforms": len(ids) if ids is not None else len(PLATFORMS),
+            "custom_databases": len(profile.get("custom_databases") or [])}  # type: ignore[arg-type]
+
+
+def doi_from_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    m = re.search(r"(10\.\d{4,9}/[^\s\"'<>?#]+)", urllib.parse.unquote(url))
+    if not m:
+        return None
+    cand = m.group(1).rstrip(").,;")
+    return cand.lower() if _DOI_RE.match(cand) else None
+
+
+def slugify_name(title: str | None, doi: str | None, platform: Platform | None) -> str:
+    """fetch.py / ingest.py が受け付ける保存名（英小文字・数字・ハイフン）を作る。"""
+    if title:
+        ascii_title = unicodedata.normalize("NFKD", title).encode(
+            "ascii", "ignore").decode("ascii").lower()
+        words = re.findall(r"[a-z0-9]+", ascii_title)
+        if words:
+            return "-".join(words)[:60].strip("-") or "route-item"
+    seed = doi or (platform.id if platform else "unknown")
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8]
+    base = platform.id.replace("_", "-") if platform else "route"
+    return f"{base}-{digest}"
+
+
+def _script(name: str) -> str:
+    """実行場所から見たスクリプトの相対パス。外側にある場合は置換用の目印を返す。"""
+    path = Path(__file__).resolve().parent / name
+    try:
+        return str(path.relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return f"<skill_dir>/scripts/{name}"
+
+
+def search_url_for(platform: Platform | None, entry: dict[str, object] | None,
+                   query: str | None) -> str | None:
+    """検索 URL を作る。辞書・電子ブック等を出版社の論文検索へ誤誘導しない。"""
+    if platform is None or not query:
+        return None
+    if entry is not None and entry.get("route_hint") == "non_article" \
+            and platform.kind == "publisher":
+        return None
+    return build_search_url(platform, query)
+
+
+def _cmd(parts: list[str]) -> str:
+    return " ".join(shlex.quote(p) if p != "<topic_dir>" else p for p in parts)
+
+
+# ---------------------------------------------------------------------------
+# ルート計画
+# ---------------------------------------------------------------------------
+
+def _env_entries(platform: Platform | None, route_type: str) -> list[dict[str, object]]:
+    entries: list[dict[str, object]] = []
+    seen: set[str] = set()
+
+    def add(name: str, purpose: str, required_for: str) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        entries.append({
+            "name": name,
+            "purpose": purpose,
+            "required_for": required_for,
+            # 値は決して出さない。有無だけ。
+            "present": bool(os.environ.get(name, "").strip()),
+        })
+
+    if platform is not None:
+        for name in platform.tdm_env:
+            add(name, f"{platform.name} 公式 TDM API キー（access.py が使う）", ROUTE_TDM)
+        for name in platform.optional_env:
+            add(name, f"{platform.name} の任意キー（無くても経路は成立する）", "optional")
+    if route_type in (ROUTE_INST, ROUTE_MANUAL):
+        add("IMOZURU_PROXY_TEMPLATE",
+            "機関プロキシ URL テンプレート（biblio.py queue が paywall-queue.json 内でのみ使う）",
+            "optional")
+    if route_type == ROUTE_INST:
+        add("IMOZURU_BROWSER_PROFILE_DIR",
+            "access.py 専用ブラウザプロファイルの置き場所（任意）", "optional")
+    return entries
+
+
+def _opt_in_steps(route_type: str, topic: str) -> list[str]:
+    if route_type == ROUTE_TDM:
+        return [
+            _cmd([python_command(), _script("access.py"), "init-config", topic,
+                  "--allow-tdm-api", "--i-accept-terms"])
+            + "  # ユーザー専用操作（利用規約を確認して本人が実行）",
+        ]
+    if route_type == ROUTE_INST:
+        return [
+            _cmd([python_command(), _script("access.py"), "init-config", topic,
+                  "--allow-browser-session", "--i-accept-terms"])
+            + "  # ユーザー専用操作（利用規約を確認して本人が実行）",
+            _cmd([python_command(), _script("access.py"), "login"])
+            + "  # ユーザー専用操作（SSO/MFA は本人が入力）",
+        ]
+    return []
+
+
+def build_route_plan(
+    *,
+    doi: str | None = None,
+    url: str | None = None,
+    title: str | None = None,
+    db: str | None = None,
+    oa_urls: list[str] | None = None,
+    topic_dir: str | None = None,
+    name: str | None = None,
+    now: str | None = None,
+    institution_profile: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """入力から取得ルート計画 JSON を作る。通信はしない。"""
+    doi_n = normalize_doi(doi)
+    url_n = validate_url(url)
+    title_n = _clean_text(title, "--title")
+    db_n = _clean_text(db, "--db", max_len=200)
+    oa_list = [u for u in (validate_url(u, "--oa-url") for u in (oa_urls or [])) if u]
+    if doi_n is None:
+        doi_n = doi_from_url(url_n)
+    if not (doi_n or url_n or title_n or db_n):
+        raise Reject("--doi / --url / --title / --db のどれかが必要です")
+
+    topic = (os.path.expanduser(topic_dir.strip())
+             if topic_dir and topic_dir.strip() else "<topic_dir>")
+    if _UNSAFE_TEXT.search(topic):
+        raise Reject("--topic-dir に使えない文字が含まれています")
+
+    platform: Platform | None = None
+    matched_by: str | None = None
+    warnings: list[str] = []
+    catalog_entry: dict[str, object] | None = None
+    if db_n:
+        catalog_entry = find_catalog_entry(db_n, institution_profile)
+        platform = find_platform_by_name(db_n)
+        matched_by = "db" if platform else None
+        # 部分一致で別 DB の行（例: APS に対する ERIC）を拾ったら捨てる。
+        if platform is not None and catalog_entry is not None \
+                and platform_for_catalog_entry(catalog_entry) is not platform \
+                and _norm_key(str(catalog_entry["title"])) != _norm_key(db_n):
+            catalog_entry = None
+        if platform is None and catalog_entry is not None:
+            platform = platform_for_catalog_entry(catalog_entry)
+            matched_by = "catalog_db" if platform else "catalog_entry"
+        if platform is None and catalog_entry is None:
+            warnings.append(
+                f"DB 名 {db_n!r} はカタログに無いため、出版社・ホストから判定します。"
+                "大学図書館データベース一覧で契約有無を確認してください。")
+    if platform is None and url_n:
+        host = urllib.parse.urlsplit(url_n).hostname or ""
+        platform = find_platform_by_host(host)
+        matched_by = "url_host" if platform else None
+    if platform is None and doi_n:
+        platform = find_platform_by_doi(doi_n)
+        matched_by = "doi_prefix" if platform else None
+
+    profile_ids = profile_platform_ids(institution_profile)
+    platform_available = profile_ids is None or platform is None or platform.id in profile_ids
+    if institution_profile and db_n and catalog_entry is None and not platform_available:
+        warnings.append(f"DB {db_n!r} は機関プロファイル {institution_profile['id']!r} の"
+                        "利用可能 DB に含まれていません。")
+    elif institution_profile and platform is not None and not platform_available:
+        warnings.append(f"{platform.name} は機関プロファイル {institution_profile['id']!r} の"
+                        "利用可能系統に含まれていないため、機関経路・公式 TDM 段は作りません。"
+                        "無料 OA と手動 inbox のみです。")
+    canonical_url = f"https://doi.org/{doi_n}" if doi_n else url_n
+    source_name = name.strip() if name and name.strip() else slugify_name(
+        title_n, doi_n, platform)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,79}", source_name):
+        raise Reject("--name は英小文字・数字・ハイフンのみで指定してください")
+
+    search_url = search_url_for(platform, catalog_entry, title_n)
+
+    if platform is not None:
+        warnings.extend(platform.warnings)
+    catalog_hint = str(catalog_entry.get("route_hint") or "") if catalog_entry else ""
+    catalog_route = str(catalog_entry.get("route") or "") if catalog_entry else ""
+    manual_only = bool(catalog_entry and catalog_entry.get("manual_only")) or \
+        (not catalog_route and bool(platform is not None and platform.manual_only)) or \
+        (not catalog_route and catalog_hint in ("manual_only", "non_article"))
+    if catalog_hint == "non_article":
+        warnings.append("カタログ分類は non_article（新聞・統計・辞書・電子ブック等）であり、"
+                        "論文全文の自動取得対象ではない。手動確認のみ。")
+    elif catalog_hint == "manual_only":
+        warnings.append("カタログ分類は manual_only であり、自動取得経路は作らない。")
+
+    # 主経路の決定。OA URL が明示されていれば、出版社が有料系でも OA を先に試す。
+    if catalog_route == ROUTE_UNSUPPORTED and not oa_list:
+        route_type = ROUTE_UNSUPPORTED
+        warnings.append("カタログ分類は unsupported（提供元未確認または文献管理ツール）であり、"
+                        "検索・本文取得の経路は作らない。理由は catalog_entry.route_reason を参照。")
+    elif oa_list:
+        route_type = ROUTE_OA
+    elif manual_only:
+        route_type = ROUTE_MANUAL
+    elif catalog_route in ROUTE_TYPES and catalog_route != ROUTE_UNSUPPORTED:
+        route_type = catalog_route
+    elif platform is not None:
+        route_type = platform.primary_route
+    elif catalog_hint in ROUTE_HINT_TO_ROUTE:
+        route_type = ROUTE_HINT_TO_ROUTE[catalog_hint]
+    elif doi_n or url_n:
+        # 出版社不明の DOI/URL: まず OA として fetch.py（OA 補完付き）を試し、
+        # 失敗したら機関経路→手動へ落とす計画にする。
+        route_type = ROUTE_OA
+        warnings.append("出版社を特定できませんでした。OA 取得を先に試し、"
+                        "失敗時は機関経路・手動 inbox へ落としてください。")
+    else:
+        route_type = ROUTE_MANUAL
+        warnings.append("題名だけでは取得先を決められません。scholar.py で DOI を"
+                        "特定してから route を作り直してください。")
+
+    if not platform_available and route_type in (ROUTE_INST, ROUTE_TDM):
+        route_type = ROUTE_OA if (oa_list or doi_n or url_n) else ROUTE_MANUAL
+    fetch_target = oa_list[0] if oa_list else (url_n or canonical_url)
+    steps: list[dict[str, object]] = []
+
+    def step(route: str, action: str, command: str | None,
+             opt_in: bool = False, notes: str = "") -> None:
+        steps.append({
+            "order": len(steps) + 1,
+            "route_type": route,
+            "action": action,
+            "command": command,
+            "requires_user_opt_in": opt_in,
+            "notes": notes,
+        })
+
+    domestic = platform is not None and platform.kind in ("domestic_db", "portal")
+    # 1. 無料 OA（国内契約 DB を除き常時最初。fetch.py には OA 補完もある）
+    if fetch_target and not domestic:
+        step(ROUTE_OA, "無料 OA 版を fetch.py で取得する（OA 補完付き）",
+             _cmd([python_command(), _script("fetch.py"),
+                   f"{topic}/sources", source_name, fetch_target]),
+             notes="ログイン画面・有料壁・短すぎる本文は FAIL として記録され、次段へ進む。")
+    elif title_n and not domestic and catalog_hint != "non_article":
+        step(ROUTE_OA, "scholar.py で DOI・OA URL を特定する",
+             _cmd([python_command(), _script("scholar.py"), "search", title_n,
+                   "--topic", topic, "--log", "--round", "1"]),
+             notes="候補の oa_urls があれば route --oa-url で計画を作り直す。")
+
+    # 2. 公式 TDM（access.py 対応出版社のみ）
+    if platform_available and platform is not None and platform.primary_route == ROUTE_TDM and doi_n:
+        step(ROUTE_TDM, f"{platform.name} 公式 TDM API で取得する（access.py）",
+             _cmd([python_command(), _script("access.py"), "fetch", topic,
+                   "--doi", doi_n, "--name", source_name]),
+             opt_in=True,
+             notes="前提: ユーザーが init-config --allow-tdm-api --i-accept-terms 済みで、"
+                   "TDM キー環境変数が設定済みであること。未設定なら access.py が止まる。")
+
+    # 3. 機関ログイン済み専用ブラウザ（国内契約 DB・manual-only は手動 inbox が主経路）
+    if platform_available and not domestic and not manual_only:
+        target_args = (["--doi", doi_n] if doi_n else
+                       ["--url", url_n] if url_n else [])
+        if target_args:
+            step(ROUTE_INST, "機関ログイン済み専用ブラウザで取得する（access.py）",
+                 _cmd([python_command(), _script("access.py"), "fetch", topic,
+                       *target_args, "--name", source_name]),
+                 opt_in=True,
+                 notes="前提: ユーザーが init-config --allow-browser-session "
+                       "--i-accept-terms と login（SSO/MFA 本人入力）済みであること。"
+                       "CAPTCHA・再ログイン画面では access.py が即停止する。")
+        elif platform is not None and (search_url or platform.primary_route == ROUTE_INST
+                                       or platform.kind in ("aggregator", "index")):
+            step(ROUTE_INST,
+                 f"{platform.name} をユーザーの機関ログイン済みブラウザで検索し、"
+                 "DOI を特定して route を作り直す",
+                 None, opt_in=True,
+                 notes=("検索 URL: " + search_url) if search_url else
+                       "大学図書館データベース一覧から入って手で検索する。一括取得はしない。")
+        elif platform is None and catalog_hint == "institutional_browser":
+            step(ROUTE_INST,
+                 f"{db_n} を大学図書館データベース一覧から開いて手で検索し、"
+                 "DOI を特定して route を作り直す", None, opt_in=True,
+                 notes="検索ディープリンク未登録。一括取得はしない。")
+
+    # 4. 手動 inbox（常時最後の受け皿）
+    manual_search = ""
+    if manual_only or domestic:
+        manual_search = ("ユーザー自身のブラウザで検索する: " + search_url + " 。") if search_url else \
+            "大学図書館データベース一覧から入って手で検索する。"
+        if platform is not None and platform.notes:
+            manual_search += platform.notes + " "
+    step(ROUTE_MANUAL, "ユーザーが自分のブラウザで保存し、inbox 経由で取り込む",
+         _cmd([python_command(), _script("ingest.py"), f"{topic}/sources",
+               "--inbox", f"{topic}/inbox", "--move-processed"]),
+         notes=manual_search + f"保存先は {topic}/inbox/{source_name}.pdf（または .html）。"
+               "biblio.py route --write-queue で .meta.json 雛形を作れる。"
+               + (f"入口: {platform.home_url}（大学図書館データベース一覧経由で契約確認）"
+                  if domestic and platform and platform.home_url else ""))
+
+    urls_to_try: list[dict[str, object]] = []
+    for u in oa_list:
+        urls_to_try.append({"url": u, "purpose": "oa_full_text",
+                            "route_type": ROUTE_OA, "requires_opt_in": False})
+    if url_n and url_n not in oa_list:
+        urls_to_try.append({"url": url_n, "purpose": "given_url",
+                            "route_type": ROUTE_OA, "requires_opt_in": False})
+    if canonical_url and canonical_url not in oa_list and canonical_url != url_n:
+        urls_to_try.append({"url": canonical_url, "purpose": "canonical_doi",
+                            "route_type": ROUTE_OA, "requires_opt_in": False})
+    if search_url:
+        urls_to_try.append({"url": search_url, "purpose": "platform_search_user_browser",
+                            "route_type": ROUTE_MANUAL if manual_only else ROUTE_INST,
+                            "requires_opt_in": not manual_only})
+    if platform is not None and doi_n:
+        article_url = build_article_url(platform, doi_n)
+        if article_url and article_url not in {u["url"] for u in urls_to_try}:
+            urls_to_try.append({"url": article_url, "purpose": "platform_article",
+                                "route_type": route_type,
+                                "requires_opt_in": route_type == ROUTE_INST,
+                                "template_verification": platform.template_verification})
+        pdf_url = build_pdf_url(platform, doi_n)
+        if pdf_url and pdf_url not in {u["url"] for u in urls_to_try}:
+            urls_to_try.append({"url": pdf_url, "purpose": "platform_pdf",
+                                "route_type": route_type,
+                                "requires_opt_in": route_type in (ROUTE_INST, ROUTE_TDM),
+                                "template_verification": platform.template_verification})
+
+    entry_url = str(catalog_entry.get("entry_url") or "") if catalog_entry else ""
+    if entry_url and entry_url not in {u["url"] for u in urls_to_try}:
+        urls_to_try.append({"url": entry_url, "purpose": "institution_entry",
+                            "route_type": ROUTE_MANUAL if manual_only else ROUTE_INST,
+                            "requires_opt_in": not manual_only})
+    proxy_template = (str(institution_profile.get("proxy_template") or "")
+                      if institution_profile else os.environ.get("IMOZURU_PROXY_TEMPLATE", ""))
+    proxy_url = None
+    if proxy_template and not manual_only and platform_available:
+        for target in (search_url, entry_url or None,
+                       platform.home_url if platform else None, canonical_url):
+            if target:
+                proxy_url = build_proxy_url(proxy_template, target)
+                if proxy_url:
+                    urls_to_try.append({"url": proxy_url, "purpose": "institution_proxy",
+                                        "route_type": ROUTE_INST, "requires_opt_in": True})
+                    break
+    queue_item: dict[str, object] | None = None
+    if canonical_url:
+        queue_item = {
+            "work_key": f"doi:{doi_n}" if doi_n else canonical_url,
+            "expected_name": source_name,
+            "expected_files": [f"inbox/{source_name}.pdf", f"inbox/{source_name}.html"],
+            "sidecar_meta": f"inbox/{source_name}.meta.json",
+            "title": title_n,
+            "venue": None,
+            "published": None,
+            "doi": doi_n,
+            "canonical_url": canonical_url,
+            "publisher_hint": platform.id if platform else None,
+            "proxy_url": proxy_url,
+            "last_fail_reason": None,
+            "status": "pending",
+            "route_type": route_type,
+            "platform_id": platform.id if platform else None,
+            "manual_only": manual_only,
+        }
+
+    next_command = None
+    for s in steps:
+        if s["command"]:
+            next_command = s["command"]
+            break
+
+    return {
+        "schema_version": ROUTE_SCHEMA_VERSION,
+        "tool": "biblio.py route",
+        "generated_at": now or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "input": {"doi": doi_n, "url": url_n, "title": title_n, "db": db_n,
+                  "oa_urls": oa_list},
+        "platform": ({**platform_dict(platform), "matched_by": matched_by}
+                     if platform else None),
+        "catalog_entry": catalog_entry,
+        "publisher_route": publisher_route_for(platform),
+        "institution": profile_summary(institution_profile),
+        "platform_available_at_institution": platform_available,
+        "route_type": route_type,
+        "search_url": search_url,
+        "platform_home_url": platform.home_url if platform else None,
+        "search_possible": bool(catalog_entry.get("search_possible"))
+        if catalog_entry else search_url is not None,
+        "fulltext_route": (str(catalog_entry.get("fulltext_route"))
+                           if catalog_entry and catalog_entry.get("fulltext_route")
+                           else route_type),
+        "urls_to_try": urls_to_try,
+        "steps": steps,
+        "required_user_opt_in": _opt_in_steps(
+            ROUTE_TDM if route_type == ROUTE_TDM else route_type, topic)
+        + (_opt_in_steps(ROUTE_INST, topic)
+           if route_type == ROUTE_TDM else []),
+        "env_vars": _env_entries(platform, route_type),
+        "next_command": next_command,
+        "queue_item": queue_item,
+        "boundaries": BOUNDARIES,
+        "warnings": warnings,
+    }
+
+
+def unsupported_plan(reason: str, now: str | None = None) -> dict[str, object]:
+    return {
+        "schema_version": ROUTE_SCHEMA_VERSION,
+        "tool": "biblio.py route",
+        "generated_at": now or datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "input": {"doi": None, "url": None, "title": None, "db": None, "oa_urls": []},
+        "platform": None,
+        "catalog_entry": None,
+        "publisher_route": None,
+        "route_type": ROUTE_UNSUPPORTED,
+        "search_url": None,
+        "urls_to_try": [],
+        "steps": [],
+        "required_user_opt_in": [],
+        "env_vars": [],
+        "next_command": None,
+        "queue_item": None,
+        "boundaries": BOUNDARIES,
+        "warnings": [reason],
+    }
+
+

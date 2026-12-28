@@ -892,5 +892,167 @@ class DeduplicationAndBoundaryUnitTests(unittest.TestCase):
             )
 
 
+
+# --- 大学図書館DBカタログ（426件）と検索URL（通信しない発見補助） ---
+NOW = "2026-12-25T00:00:00+00:00"
+
+class CatalogTests(unittest.TestCase):
+    def test_major_families_present(self) -> None:
+        ids = {p.id for p in _core.PLATFORMS}
+        for expected in (
+            "ebscohost", "proquest", "gale", "elsevier_sciencedirect",
+            "springer_nature", "wiley", "taylor_francis", "sage",
+            "oxford_academic", "cambridge_core", "ieee_xplore", "acm_dl",
+            "jstor", "web_of_science", "scopus", "pubmed_pmc", "cinii",
+            "jstage", "nikkei_telecon", "asahi_cross_search",
+        ):
+            self.assertIn(expected, ids)
+
+    def test_route_types_are_valid(self) -> None:
+        for p in _core.PLATFORMS:
+            self.assertIn(p.primary_route, _core.ROUTE_TYPES, p.id)
+
+    def test_tdm_only_for_access_supported_publishers(self) -> None:
+        tdm = {p.id for p in _core.PLATFORMS if p.primary_route == _core.ROUTE_TDM}
+        self.assertEqual(
+            tdm, {"elsevier_sciencedirect", "springer_nature", "wiley",
+                  "nature", "cell_press"})
+
+    def test_domestic_dbs_are_manual(self) -> None:
+        for pid in ("nikkei_telecon", "asahi_cross_search", "ichushi", "jdream",
+                    "yomidas", "maisaku", "medical_online"):
+            self.assertEqual(_core._BY_ID[pid].primary_route, _core.ROUTE_MANUAL)
+
+    def test_catalog_search_and_route_filter(self) -> None:
+        hits = _core.platform_catalog_search("ebsco")
+        self.assertEqual([p.id for p in hits], ["ebscohost"])
+        hits = _core.platform_catalog_search("日経")
+        self.assertEqual([p.id for p in hits], ["nikkei_telecon"])
+        oa = _core.platform_catalog_search(route=_core.ROUTE_OA)
+        self.assertTrue({"pubmed_pmc", "cinii", "jstage", "pnas", "arxiv"}
+                        <= {p.id for p in oa})
+        self.assertGreater(len(oa), 5)
+
+    def test_name_matching_is_exact_not_partial(self) -> None:
+        self.assertEqual(_core.find_platform_by_name("EBSCOhost").id, "ebscohost")
+        self.assertEqual(_core.find_platform_by_name("IEEE Xplore").id, "ieee_xplore")
+        self.assertEqual(_core.find_platform_by_name("朝日新聞クロスサーチ").id,
+                         "asahi_cross_search")
+        self.assertIsNone(_core.find_platform_by_name("ebs"))
+        self.assertIsNone(_core.find_platform_by_name("unknown db"))
+
+
+class SearchUrlTests(unittest.TestCase):
+    def test_major_platform_search_urls(self) -> None:
+        cases = {
+            "ScienceDirect": "sciencedirect.com/search?qs=EEG%20decoding",
+            "SpringerLink": "link.springer.com/search?query=EEG%20decoding",
+            "Wiley": "onlinelibrary.wiley.com/action/doSearch?AllField=EEG%20decoding",
+            "IEEE Xplore": "ieeexplore.ieee.org/search/searchresult.jsp?queryText=EEG%20decoding",
+            "ACM": "dl.acm.org/action/doSearch?AllField=EEG%20decoding",
+            "JSTOR": "jstor.org/action/doBasicSearch?Query=EEG%20decoding",
+            "PubMed": "pubmed.ncbi.nlm.nih.gov/?term=EEG%20decoding",
+            "CiNii": "cir.nii.ac.jp/all?q=EEG%20decoding",
+            "J-STAGE": "jstage.jst.go.jp/result/global/-char/ja?globalSearchKey=EEG%20decoding",
+            "EBSCOhost": "search.ebscohost.com/login.aspx?direct=true&bquery=EEG%20decoding",
+        }
+        for name, fragment in cases.items():
+            platform = _core.find_platform_by_name(name)
+            self.assertIsNotNone(platform, name)
+            url = _core.build_search_url(platform, "EEG decoding")
+            self.assertIn(fragment, url, name)
+
+    def test_no_deep_link_platforms_return_none(self) -> None:
+        for name in ("Web of Science", "Scopus", "Gale", "日経テレコン",
+                     "朝日新聞クロスサーチ"):
+            platform = _core.find_platform_by_name(name)
+            self.assertIsNone(_core.build_search_url(platform, "query"), name)
+
+
+class Catalog426Tests(unittest.TestCase):
+    def test_catalog_has_426_entries(self) -> None:
+        entries = _core.load_catalog()
+        self.assertEqual(len(entries), 426)
+        self.assertEqual(len(_core.catalog_search()), 426)
+        self.assertEqual(len(_core.load_publisher_routes()), 34)
+        for e in entries:
+            self.assertEqual(e["auth_host"], "institutional_auth")
+
+    def test_catalog_search_by_platform_and_hint(self) -> None:
+        hits = _core.catalog_search("EBSCOhost")
+        self.assertGreaterEqual(len(hits), 21)
+        manual = _core.catalog_search(route_hint="manual_only")
+        self.assertEqual(len(manual), 4)
+        non_article = _core.catalog_search(route_hint="non_article")
+        self.assertEqual(len(non_article), 251)
+
+    def plan(self, **kw: object) -> dict:
+        kw.setdefault("topic_dir", "/tmp/research/example")
+        kw.setdefault("now", NOW)
+        return _core.build_route_plan(**kw)  # type: ignore[arg-type]
+
+    def test_route_by_catalog_db_title_acm(self) -> None:
+        plan = self.plan(db="ACM Digital Library",
+                         title="brain computer interface")
+        self.assertEqual(plan["catalog_entry"]["title"], "ACM Digital Library")
+        self.assertEqual(plan["platform"]["id"], "acm_dl")
+        self.assertEqual(plan["route_type"], _core.ROUTE_INST)
+        self.assertEqual(plan["publisher_route"]["id"], "acm-digital-library")
+
+    def test_route_by_catalog_db_title_nikkei_and_gale(self) -> None:
+        plan = self.plan(db="日経テレコン21", title="半導体")
+        self.assertEqual(plan["catalog_entry"]["title"], "日経テレコン21")
+        self.assertEqual(plan["platform"]["id"], "nikkei_telecon")
+        self.assertEqual(plan["route_type"], _core.ROUTE_MANUAL)
+        self.assertEqual([s["route_type"] for s in plan["steps"]],
+                         [_core.ROUTE_MANUAL])
+        plan = self.plan(db="Gale Literature Resource Center", title="Shakespeare")
+        self.assertEqual(plan["platform"]["id"], "gale")
+        self.assertEqual(plan["route_type"], _core.ROUTE_MANUAL)
+        self.assertTrue(plan["platform"]["manual_only"])
+
+    def test_route_by_partial_catalog_title(self) -> None:
+        plan = self.plan(db="メディカルオンライン", title="糖尿病")
+        self.assertEqual(plan["platform"]["id"], "medical_online")
+        self.assertEqual(plan["route_type"], _core.ROUTE_MANUAL)
+
+
+class ScholarCatalogCliTests(unittest.TestCase):
+    def _run(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(SCRIPTS / "scholar.py"), *args],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+
+    def test_catalog_json_cli(self) -> None:
+        out = self._run("catalog", "--query", "ebsco", "--json")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        data = json.loads(out.stdout)
+        self.assertEqual(data["total"], 426)
+        self.assertGreaterEqual(data["count"], 1)
+        self.assertEqual(data["platforms"][0]["id"], "ebscohost")
+        out = self._run("catalog", "--platforms", "--query", "ebsco", "--json")
+        data = json.loads(out.stdout)
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["catalog_total"], 426)
+
+    def test_search_url_cli_plain_and_unsupported(self) -> None:
+        out = self._run("search-url", "--platform", "IEEE Xplore",
+                      "--query", "EEG decoding", "--plain")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("queryText=EEG%20decoding", out.stdout)
+
+        out = self._run("search-url", "--platform", "Scopus", "--query", "EEG")
+        self.assertEqual(out.returncode, 3)
+        data = json.loads(out.stdout)
+        self.assertFalse(data["supported"])
+        self.assertIsNone(data["url"])
+
+    def test_catalog_main_in_process(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = scholar.main(["catalog", "--platforms", "--route", "oa_fetch", "--json"])
+        self.assertEqual(code, 0)
+        self.assertGreater(json.loads(buf.getvalue())["count"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

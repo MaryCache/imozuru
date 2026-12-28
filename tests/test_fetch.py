@@ -164,7 +164,7 @@ class FetchPreservationTests(unittest.TestCase):
         """HAL はブラウザの名乗りに HTML を、それ以外に PDF を返す。名乗りを変えて頼み直し、PDF を残す。"""
         pdf = b"%PDF-1.4\nHAL paper"
 
-        def download(url, user_agent=fetch.BROWSER_UA):
+        def download(url, user_agent=fetch.BROWSER_UA, **_kw):
             return (pdf, "application/pdf") if user_agent == fetch.PLAIN_UA else (b"<html>viewer</html>", "text/html")
 
         with patch.object(fetch, "download", side_effect=download), \
@@ -176,7 +176,7 @@ class FetchPreservationTests(unittest.TestCase):
 
     def test_image_only_pdf_keeps_the_html_text(self):
         """名乗りを変えて取れた PDF が文字の層の無い画像なら、HTML の本文を残す。"""
-        def download(url, user_agent=fetch.BROWSER_UA):
+        def download(url, user_agent=fetch.BROWSER_UA, **_kw):
             return (b"%PDF-1.4\nscan", "application/pdf") if user_agent == fetch.PLAIN_UA \
                 else (("<html><body><main><p>" + "Article body. " * 200 + "</p></main></body></html>").encode(), "text/html")
 

@@ -1,0 +1,759 @@
+{
+ "source": "出版社・プラットフォーム公式ドキュメント調査",
+ "count": 34,
+ "routes": [
+  {
+   "api_env": "ELSEVIER_API_KEY",
+   "auth": "Personal API key (X-ELS-APIKey header) from Elsevier Developer Portal; key alone grants no content access — full text only if entitled via subscribing institution (institutional IP recognition, or institutional token X-ELS-Insttoken for off-campus use per library guidance). Browser fallback: institutional SSO/Shibboleth (GakuNin) or EZproxy via 機関 library — verify 機関's exact route.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1016"
+   ],
+   "domains": [
+    "sciencedirect.com",
+    "api.elsevier.com",
+    "dev.elsevier.com"
+   ],
+   "id": "elsevier_sciencedirect",
+   "name": "Elsevier ScienceDirect",
+   "notes": "Official TDM route: Article Retrieval API returns full-text XML (view=FULL) or plain text when entitled, otherwise abstract/metadata only. Non-commercial research at subscribing institutions under TDM provisions; do not scrape ScienceDirect web UI for bulk. DOI landing: https://doi.org/{doi} redirects to ScienceDirect article page (PII-based URL). OA fallback: OA articles retrievable via same API / publisher OA licence; also check Unpaywall/CORE/repository copies before using subscription route.",
+   "platform": "ScienceDirect",
+   "route": "tdm_api",
+   "search_url_template": "https://api.elsevier.com/content/article/doi/{doi}",
+   "source_urls": [
+    "https://dev.elsevier.com/tecdoc_text_mining.html",
+    "https://www.elsevier.com/about/policies-and-standards/text-and-data-mining/faq",
+    "https://dev.elsevier.com/retrieval.html"
+   ]
+  },
+  {
+   "api_env": "SPRINGER_NATURE_API_KEY",
+   "auth": "API key from Springer Nature Developer Portal (register + subscribe to API). Meta API and Open Access API are free; Full Text API (subscription content, TDM) is licensed/fee-based and governed by the institutional licence/TDM licence — confirm 機関 entitlement. Browser fallback: institutional SSO/Shibboleth (GakuNin)/EZproxy via 機関 library.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1007",
+    "10.1186"
+   ],
+   "domains": [
+    "link.springer.com",
+    "dev.springernature.com",
+    "api.springernature.com"
+   ],
+   "id": "springer_nature",
+   "name": "Springer Nature",
+   "notes": "Three official APIs: Meta (metadata/abstracts), Open Access (OA full text, JATS/JSON), Full Text (TDM, subscription corpus). Stay within per-API rate limits; do not circumvent with multiple keys. If doing TDM on the web platform under licence, Springer Nature asks for a User-Agent containing 'TextDataMining'. DOI landing: https://doi.org/{doi} -> link.springer.com/article/{doi}. OA fallback: Open Access API is the preferred OA route (mostly CC-BY).",
+   "platform": "Springer Nature Link",
+   "route": "tdm_api",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://dev.springernature.com/",
+    "https://www.springernature.com/gp/tdm-tools-and-methods/15545094",
+    "https://datasolutions.springernature.com/terms-conditions/",
+    "https://support.springernature.com/en/support/solutions/articles/6000251800-text-and-data-mining-tdm"
+   ]
+  },
+  {
+   "api_env": "WILEY_TDM_TOKEN",
+   "auth": "Click-through TDM licence acceptance to obtain an API token (Wiley account / ORCID via Crossref click-through service per Wiley support docs); token + subscribed-content entitlement (institutional IP) required. Check whether 機関 has a separate Wiley TDM agreement, which may supersede click-through terms. Browser fallback: institutional SSO/Shibboleth (GakuNin)/EZproxy.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1002",
+    "10.1111"
+   ],
+   "domains": [
+    "onlinelibrary.wiley.com",
+    "api.wiley.com"
+   ],
+   "id": "wiley",
+   "name": "Wiley",
+   "notes": "Official route is the Wiley-approved TDM API only (full text as PDF by DOI); agreement requires abiding by machine-readable rate limits and forbids bypassing the API / disrupting Wiley Online Library — no web scraping/crawling. Non-commercial scholarly research on subscribed content. DOI landing: https://doi.org/{doi} -> onlinelibrary.wiley.com/doi/{doi}. OA fallback: OA articles under their CC licence via DOI landing / Crossref TDM links; check repository copies first.",
+   "platform": "Wiley Online Library",
+   "route": "tdm_api",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://onlinelibrary.wiley.com/library-info/resources/text-and-datamining?cookieSet=1",
+    "https://wolsupport.wiley.com/s/article/text-data-mining-tdm"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "No public self-service API/TDM key found in official docs. Browser access via institutional SSO/Shibboleth (GakuNin)/EZproxy or institutional IP through 機関 library. TDM access/support is arranged case-by-case by contacting Taylor & Francis in advance with affiliation and project overview.",
+   "automation_allowed": false,
+   "doi_prefixes": [
+    "10.1080"
+   ],
+   "domains": [
+    "tandfonline.com",
+    "taylorandfrancis.com"
+   ],
+   "id": "taylor_francis",
+   "name": "Taylor & Francis",
+   "notes": "MANUAL-ONLY for the skill by default. Official policy: subscribers may carry out non-commercial TDM on subscribed + OA content at no extra charge under STM model licence / TDM supplement, and T&F recommends contacting them beforehand so they can provide access/support. No official public API documented, so do not automate downloads/scrape tandfonline.com unless/until a TDM arrangement (e.g. dedicated access) is confirmed with 機関 library/T&F. DOI landing: https://doi.org/{doi} -> tandfonline.com/doi/full/{doi} (or /doi/abs/). OA fallback: OA content under CC licence can be fetched as OA; check Unpaywall/repository first.",
+   "platform": "Taylor & Francis Online",
+   "route": "manual_only",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://taylorandfrancis.com/our-policies/textanddatamining/"
+   ]
+  },
+  {
+   "api_env": "CROSSREF_MAILTO",
+   "auth": "No SAGE-issued API key in official policy: non-commercial TDM of lawfully accessed content needs no licence, and SAGE directs journal TDM to the Crossref API (Crossref TDM links; lawful-access/entitlement still required for subscription full text). Browser fallback: institutional SSO/Shibboleth (GakuNin)/EZproxy or institutional IP.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1177"
+   ],
+   "domains": [
+    "journals.sagepub.com",
+    "sagepub.com"
+   ],
+   "id": "sage",
+   "name": "SAGE",
+   "notes": "Automation only via Crossref API TDM route for non-commercial TDM of lawfully accessed content. IMPORTANT for an AI-agent skill: SAGE's policy separately states any AI use (incl. generative AI/RAG/LLM training) of SAGE website/content requires lawful access AND a licence from SAGE — flag this before feeding SAGE full text into an LLM workflow; non-commercial TDM permission is not blanket AI permission. Commercial TDM also requires a licence. DOI landing: https://doi.org/{doi} -> journals.sagepub.com/doi/{doi}. OA fallback: OA/CC articles via DOI landing or Crossref links.",
+   "platform": "SAGE Journals",
+   "route": "tdm_api",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://www.sagepub.com/tdm-ai-policy"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "No public API/TDM key found in official docs. Subscription content via institutional subscriber agreement; browser access via institutional SSO/Shibboleth (GakuNin)/EZproxy or institutional IP through 機関 library. TDM rights for subscription content are whatever 機関's Subscriber Agreement says — ask 機関 librarian / OUP (data.mining@oup.com per official terms).",
+   "automation_allowed": false,
+   "doi_prefixes": [
+    "10.1093"
+   ],
+   "domains": [
+    "academic.oup.com"
+   ],
+   "id": "oxford_academic",
+   "name": "Oxford Academic (Oxford University Press)",
+   "notes": "MANUAL-ONLY for the skill by default. Official Oxford Academic terms prohibit robots/bots/scrapers/automated devices to access or copy content, reserve TDM/AI rights (TDM Reservation Protocol), and state AI-tool use is not allowed except as expressly allowed by Subscriber Agreement or OA CC licence. Non-commercial TDM of subscription content only as per institutional agreement. DOI landing: https://doi.org/{doi} -> academic.oup.com/{journal}/article/... OA fallback: OA content TDM governed by its CC licence — automate only OA/CC items.",
+   "platform": "Oxford Academic",
+   "route": "manual_only",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://academic.oup.com/pages/legal-notice"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "No official public API found. Lawful access via 機関 subscription: browser institutional SSO/Shibboleth (GakuNin)/EZproxy or institutional IP. For large-scale TDM, library guidance consistently says contact Cambridge (openresearch@cambridge.org) beforehand — they may supply XML/facilitate access and monitor for unapproved bots.",
+   "automation_allowed": false,
+   "doi_prefixes": [
+    "10.1017"
+   ],
+   "domains": [
+    "cambridge.org"
+   ],
+   "id": "cambridge_core",
+   "name": "Cambridge Core (Cambridge University Press)",
+   "notes": "MANUAL-ONLY for the skill by default (browser/manual download of individual articles). Official Cambridge page: Terms of Use permit TDM of Cambridge Core content for any non-commercial purpose as long as you have lawful access — but no API is offered, so bulk automated scraping is not an approved route; arrange large projects with Cambridge/機関 library first. DOI landing: https://doi.org/{doi} -> cambridge.org/core/journals/.../article/... OA fallback: OA/CC content can be automated within its licence; check repository copies.",
+   "platform": "Cambridge Core",
+   "route": "manual_only",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://www.cambridge.org/core/services/open-research/text-and-data-mining"
+   ]
+  },
+  {
+   "api_env": "SPRINGER_NATURE_API_KEY",
+   "auth": "Same Springer Nature API programme: API key from Developer Portal; OA full text via free Open Access API, subscription full text via licensed Full Text API (TDM) subject to institutional licence — verify Nature Portfolio titles are included in 機関's API entitlement before relying on it. Browser fallback: institutional SSO/Shibboleth (GakuNin)/EZproxy or institutional IP on nature.com.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1038"
+   ],
+   "domains": [
+    "nature.com",
+    "dev.springernature.com"
+   ],
+   "id": "nature",
+   "name": "Nature (Nature Portfolio)",
+   "notes": "No separate Nature-only public API found; route Nature DOIs (10.1038) through Springer Nature APIs where entitled, otherwise manual browser download via 機関 access. Do not scrape nature.com. DOI landing: https://doi.org/{doi} -> nature.com/articles/{suffix}. OA fallback: many Nature Portfolio articles are OA/CC — Open Access API or publisher OA PDF/HTML; also check PMC/repository for author manuscripts.",
+   "platform": "nature.com (Springer Nature)",
+   "route": "tdm_api",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://dev.springernature.com/",
+    "https://www.springernature.com/gp/tdm-tools-and-methods/15545094",
+    "https://support.springernature.com/en/support/solutions/articles/6000251800-text-and-data-mining-tdm"
+   ]
+  },
+  {
+   "api_env": "ELSEVIER_API_KEY",
+   "auth": "Elsevier API key (X-ELS-APIKey) + entitlement to the Cell Press title under 機関's ScienceDirect/Cell subscription (institutional IP or institutional token). Browser fallback: institutional SSO/Shibboleth (GakuNin)/EZproxy on cell.com via 機関 library.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1016"
+   ],
+   "domains": [
+    "cell.com",
+    "api.elsevier.com"
+   ],
+   "id": "cell_press",
+   "name": "Cell Press",
+   "notes": "Cell Press is an Elsevier imprint: use the Elsevier Article Retrieval/TDM API by DOI (10.1016/j.cell... etc.) exactly as ScienceDirect; full text only when entitled, else abstract/metadata. No separate Cell Press API found. Do not scrape cell.com. DOI landing: https://doi.org/{doi} -> cell.com/{journal}/fulltext/{PII}. OA fallback: Cell Press OA articles (CC) via API/OA licence; check PMC/repository manuscripts.",
+   "platform": "cell.com / ScienceDirect (Elsevier)",
+   "route": "tdm_api",
+   "search_url_template": "https://api.elsevier.com/content/article/doi/{doi}",
+   "source_urls": [
+    "https://dev.elsevier.com/tecdoc_text_mining.html",
+    "https://www.elsevier.com/about/policies-and-standards/text-and-data-mining/faq"
+   ]
+  },
+  {
+   "api_env": "IEEE_XPLORE_API_KEY",
+   "auth": "API key after registration/approval at developer.ieee.org (limited to current IEEE customers / eligible institutional subscription); browser: IP, EZproxy/VPN, Shibboleth/OpenAthens via Institutional Sign-In (check 機関/GakuNin registration), Google Scholar CASA, paired Remote Access",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1109"
+   ],
+   "domains": [
+    "ieeexplore.ieee.org",
+    "developer.ieee.org"
+   ],
+   "id": "ieee-xplore",
+   "name": "IEEE Xplore",
+   "notes": "Official APIs: Metadata Search, DOI metadata (abstracts), Open Access full text. Non-OA full text is NOT in the standard API: chargeable full-text requests and TDM require contacting IEEE, an eligible institutional subscription, non-commercial research purpose, and separate approval/terms. Skill default: metadata + OA full text via API; subscription articles via user-assisted browser SSO, no scraping/systematic download. OA fallback: IEEE Open Access articles via OA API.",
+   "platform": "IEEE Xplore Digital Library",
+   "route": "tdm_api",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://developer.ieee.org/Allowed_API_Uses",
+    "https://developer.ieee.org/docs/read/IEEE_Xplore_Metadata_API_Overview",
+    "https://developer.ieee.org/API_Terms_of_Use2",
+    "https://developer.ieee.org/io-docs",
+    "https://innovate.ieee.org/tips-to-access-your-organizations-ieee-xplore-subscription-when-working-remotely/"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Institutional IP, EZproxy (SSL), Shibboleth/OpenAthens SSO (institution must register federation/Entity ID with ACM; verify 機関/GakuNin), ACM Web Account remote access paired on institutional network",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1145"
+   ],
+   "domains": [
+    "dl.acm.org",
+    "libraries.acm.org",
+    "www.acm.org"
+   ],
+   "id": "acm-digital-library",
+   "name": "ACM Digital Library",
+   "notes": "No documented public REST/TDM API found in official ACM docs. From 2026-01-01 ACM states Digital Library Basic gives full-text access to all ACM published research supporting transition to full Open Access (Premium is the paid tier) - verify 機関 entitlement/edition before relying on this. Systematic downloading/harvesting is prohibited under standard licences; TDM requires permission or a purchased TDM package / institutional licence clause. Skill default: DOI landing in browser with SSO/IP, user-assisted single-article download; automate only OA-licensed copies. DOI landing: dl.acm.org/doi/{doi}, PDF at dl.acm.org/doi/pdf/{doi}.",
+   "platform": "ACM Digital Library (Atypon)",
+   "route": "browser_sso",
+   "search_url_template": "https://dl.acm.org/doi/{doi}",
+   "source_urls": [
+    "https://libraries.acm.org/subscriptions-access/authentication",
+    "https://www.acm.org/publications/digital-library"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Institutional IP, Shibboleth/federated authentication (Access Through Your Institution; verify 機関/GakuNin), EZproxy/VPN, device pairing (4 months), Google CASA",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1021"
+   ],
+   "domains": [
+    "pubs.acs.org",
+    "solutions.acs.org",
+    "axial.acs.org"
+   ],
+   "id": "acs-publications",
+   "name": "ACS Publications",
+   "notes": "No self-serve public API. ACS sells/licences TDM separately: cost varies by data type/breadth/duration/delivery, contact ACS Solutions; derivative TDM/ML/AI use is prohibited except under separate ACS licence. Library guidance: case-by-case TDM agreement via library, then manual PDF download within agreed scope, no API delivery. Skill default: manual/browser SSO single-article download by user; no scraping or automated bulk download. OA fallback: ACS AuthorChoice OA articles (CC licences) only.",
+   "platform": "ACS Publications (Atypon)",
+   "route": "manual_only",
+   "search_url_template": "https://pubs.acs.org/doi/{doi}",
+   "source_urls": [
+    "https://solutions.acs.org/text-and-data-mining/",
+    "https://axial.acs.org/publishing/acs-publications-enables-remote-access-options"
+   ]
+  },
+  {
+   "api_env": "RSC_TDM_API_KEY",
+   "auth": "Browser: institutional IP, Shibboleth incl. Japan GakuNin federation (explicitly listed by RSC), OpenAthens, EZproxy. TDM: prior contact/licence; library guidance says RSC supplies an API key bound to registered IP addresses, typically active about one month, after advance notification with institution/researcher/project details",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1039"
+   ],
+   "domains": [
+    "pubs.rsc.org",
+    "www.rsc.org"
+   ],
+   "id": "rsc",
+   "name": "RSC (Royal Society of Chemistry)",
+   "notes": "Official RSC TDM/AI pages: contact RSC beforehand so machine access does not affect other users or breach terms; full journal catalogue available for licensed TDM/ML as XML with tables/images, bulk archive + secure delivery of new content; RSC expressly reserves TDM rights (EU DSM Art.4). Academic non-commercial TDM on article pages may be permitted depending on local law - check with 機関 librarian first. Skill default: browser SSO (GakuNin) single article; automated retrieval only under a granted RSC TDM licence/API key or for OA (CC) articles e.g. Chemical Science / RSC Advances OA content.",
+   "platform": "RSC Publishing (migrating to Silverchair, still pubs.rsc.org, planned 2026-06-30 per login page)",
+   "route": "tdm_api",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://www.rsc.org/journals-books-databases/research-tools/text-and-data-mining/",
+    "https://www.rsc.org/publishing/product-information/product-catalogue/text-and-data-mining",
+    "https://www.rsc.org/publishing/product-information/access-and-usage"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Institutional IP / proxy-VPN / federated SSO where registered (verify 機関/GakuNin and EZproxy with library); TDM dataset supply by email request to IOP",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1088"
+   ],
+   "domains": [
+    "iopscience.iop.org",
+    "ioppublishing.org"
+   ],
+   "id": "iop-publishing",
+   "name": "IOP Publishing",
+   "notes": "Official T&DM Policy (version dated July 2026): IOPscience blocks systematic downloading; researchers wanting large amounts for AI/TDM must email contentsupport@ioppublishing.org with request details; IOP may charge a nominal fee for full-text XML/PDF supply (XML metadata free). Non-commercial AI/TDM on subscription content allowed only with a valid subscription covering all content used and after notifying IOP; commercial use needs written agreement. Gold OA governed by its CC licence. No public API. Skill default: manual browser single-article download; automated only for CC OA or an IOP-supplied dataset.",
+   "platform": "IOPscience",
+   "route": "manual_only",
+   "search_url_template": "https://iopscience.iop.org/article/{doi}",
+   "source_urls": [
+    "https://ioppublishing.org/legal/textanddataminingpolicy/"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Institutional IP ranges, Shibboleth/OpenAthens federated access, Referrer URL, EZproxy/proxy or VPN, Google Universal CASA",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1063"
+   ],
+   "domains": [
+    "pubs.aip.org",
+    "publishing.aip.org"
+   ],
+   "id": "aip-publishing",
+   "name": "AIP Publishing",
+   "notes": "No official public full-text/TDM API found. Authorized users may download/save/print solely for private use or research under the signed institutional agreement; altering/recompiling/republishing prohibited and licences prohibit systematic or programmatic copying. AIP has described TDM only as partnership experiments with libraries/institutions. Skill default: manual/browser SSO single-article download by user; no automated harvesting. OA fallback: AIP OA articles (e.g. APL Machine Learning and other OA titles/articles under CC) and open abstracts via Crossref.",
+   "platform": "AIP Publishing journals platform (Silverchair)",
+   "route": "manual_only",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://publishing.aip.org/resources/librarians/licensing/access/",
+    "https://pubs.aip.org/pages/remote-access",
+    "https://knowledgebase.aip.org/support/solutions/articles/6000200345-how-do-i-gain-access-an-article-"
+   ]
+  },
+  {
+   "api_env": "APS_HARVEST_API_KEY",
+   "auth": "Harvest API: no auth for OA (CC) articles; API key as Authorization Bearer token; IP authentication for granted ranges/formats; CHORUS agency token header. Browser: institutional IP, Shibboleth/OpenAthens SSO, EZproxy/VPN, Google Scholar CASA, APS account Go Mobile",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1103"
+   ],
+   "domains": [
+    "journals.aps.org",
+    "harvest.aps.org",
+    "librarians.aps.org"
+   ],
+   "id": "aps",
+   "name": "APS (American Physical Society)",
+   "notes": "Best official route in this group: Harvest API GET /v2/journals/articles and /{id} (DOI), plus accepted_fulltext; content negotiation for APS Article JSON, PDF and package formats. Metadata JSON always available; PDF/full-text access depends on OA status or granted API-key/IP entitlement - a 機関 subscription alone does not guarantee Harvest full-text rights, request a key/entitlement from APS and respect the site licence limited-TDM/AI clause. Follow Link headers for pagination. OA fallback: Physical Review X / Research and other CC articles retrievable without auth.",
+   "platform": "APS Journals / Physical Review; APS Harvest Server API",
+   "route": "api",
+   "search_url_template": "https://harvest.aps.org/v2/journals/articles/{doi}",
+   "source_urls": [
+    "https://harvest.aps.org/docs/harvest-api",
+    "https://journals.aps.org/datasets",
+    "https://journals.aps.org/remote-access",
+    "https://librarians.aps.org/site_license"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Institutional IP, Shibboleth/OpenAthens SSO (verify 機関/GakuNin), EZproxy/secure proxy, AAAS member/personal login",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1126"
+   ],
+   "domains": [
+    "www.science.org"
+   ],
+   "id": "science-aaas",
+   "name": "Science / AAAS",
+   "notes": "No official API found. Institutional licence terms (summarised in library TDM guides): non-commercial authorized users may TDM for purely internal non-commercial research while subscribed, downloading directly from the AAAS platform at a reasonable rate/speed under Annex A; automated tools to crawl/scrape/search/download or disrupt the site are prohibited, and commercial/external TDM needs a separate AAAS licence. Skill default: manual browser SSO single-article download; do not script downloads. OA fallback: Science Advances is gold OA (CC BY or CC BY-NC, deposited in PMC); some Science-family articles are CC OA.",
+   "platform": "Science.org (HighWire/Silverchair family journals)",
+   "route": "manual_only",
+   "search_url_template": "https://www.science.org/doi/{doi}",
+   "source_urls": [
+    "https://www.science.org/pb-assets/migrated/sites/default/files/sciadv_license-to-publish-1631826552.pdf"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "No auth for OA/delayed-OA content and PMC copies; recent subscription content via institutional IP/SSO/EZproxy (verify 機関 route); TDM permission via PNAS for non-qualifying uses",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1073"
+   ],
+   "domains": [
+    "www.pnas.org",
+    "pnas.org"
+   ],
+   "id": "pnas",
+   "name": "PNAS",
+   "notes": "Strongest OA fallback: all PNAS articles free within 6 months of publication and automatically deposited (version of record) in PubMed Central; immediate OA under CC BY-NC-ND or CC BY; Brief Reports immediately OA; PNAS Nexus fully OA. Automate retrieval only for OA/PMC copies respecting licence (note CC BY-NC-ND limits). For the most recent 6 months: TDM is permitted for noncommercial institutions with an active institutional site licence for internal noncommercial research; other requests to PNAS permissions. No PNAS public API found - use PMC/Europe PMC APIs for deposited copies, browser SSO/manual for embargoed articles. DOI landing: pnas.org/doi/{doi}.",
+   "platform": "PNAS (HighWire/Silverchair); PubMed Central deposit",
+   "route": "oa_only",
+   "search_url_template": "https://www.pnas.org/doi/{doi}",
+   "source_urls": [
+    "https://www.pnas.org/site/authors/fees.xhtml",
+    "https://www.pnas.org/about/indexing"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Reading: institutional IP, EZproxy (v6.2.2+), SAML Shibboleth/OpenAthens via eduGAIN/InCommon (機関 GakuNin likely via eduGAIN - verify with library), Google/Microsoft SSO, personal-account pairing (365 days). TDM: free personal JSTOR account login to Text Analysis Support; no API key.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.2307"
+   ],
+   "domains": [
+    "jstor.org",
+    "support.jstor.org"
+   ],
+   "id": "jstor",
+   "name": "JSTOR",
+   "notes": "No user-accessible API and no bulk item PDFs. Official TDM route is dataset request: download bibliographic metadata JSONL, submit item-ID list, JSTOR reviews (<1.5M items, research/teaching, no AI-model training/enhancement - LLM analysis acceptable, no substitute database/product), delivers single JSON of OCR full-text strings. Content for TDM not tied to institutional reading entitlement. Normal platform: manual/browser reading and single PDF download only; do not scrape/bulk download. DOI landing: doi.org/10.2307/... or jstor.org/stable/... OA fallback: OA books/articles on JSTOR plus Unpaywall/CORE/repository copy by DOI/title.",
+   "platform": "JSTOR / JSTOR Text Analysis Support",
+   "route": "tdm_api",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://support.jstor.org/hc/en-us/articles/32479181127575-JSTOR-Text-Analysis-Support-Getting-Started",
+    "https://support.jstor.org/hc/en-us/articles/115004983547-Access-Management-Overview",
+    "https://support.jstor.org/hc/en-us/articles/115005162028-Access-Management-Shibboleth-OpenAthens"
+   ]
+  },
+  {
+   "api_env": "EBSCO_API_USER_ID",
+   "auth": "Reading: institutional IP/EZproxy/Shibboleth/OpenAthens via 機関 library link (verify). API: EBSCOhost API needs EIT profile via account manager/library; EDS API auth by fixed IP or institutional API UserID+Password, then auth+session tokens. Entitlement API resolves DOI+customer identity to EBSCOhost full-text link.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [],
+   "domains": [
+    "ebscohost.com",
+    "connect.ebsco.com",
+    "developer.ebsco.com",
+    "eds-api.ebscohost.com"
+   ],
+   "id": "ebscohost",
+   "name": "EBSCOhost",
+   "notes": "Aggregator: third-party publisher rights; as standard TDM/bulk full-text download and AI training are NOT permitted. Official APIs are for search/discovery/metadata (XML/JSON, REST/SOAP) and linking to full text, not corpus extraction; redistribution/storage of full text restricted. imozuru: use API only for metadata/abstract/link resolution if 機関 provides EIT/EDS profile; full text = manual browser download per article, or OA/publisher version by DOI (articles carry publisher DOI prefixes, none EBSCO-specific).",
+   "platform": "EBSCOhost / EBSCO Discovery Service (EDS)",
+   "route": "metadata_api",
+   "search_url_template": null,
+   "source_urls": [
+    "https://connect.ebsco.com/s/article/EBSCOhost-API",
+    "https://developer.ebsco.com/eds-api/docs/request-formats",
+    "https://developer.ebsco.com/entitlement-api/docs/overview",
+    "https://developer.ebsco.com/home/docs/introduction"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Reading: institutional IP/EZproxy/Shibboleth via 機関 library (verify). TDM Studio: separate subscription/additional cost; individual account created with institutional email at tdmstudio.proquest.com, not SSO by default.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [],
+   "domains": [
+    "proquest.com",
+    "tdmstudio.proquest.com"
+   ],
+   "id": "proquest",
+   "name": "ProQuest",
+   "notes": "Aggregator. Clarivate terms prohibit text/data mining of normal ProQuest products; official route is separately licensed TDM Studio (rights-cleared subscribed newspapers/journals/dissertations/primary sources) with Visualization dashboard or Jupyter Workbench (Python/R). Analysis happens inside Studio; full-text corpus generally cannot be exported, only derived data/results (small export limits). No general full-text API for imozuru to download PDFs. Manual browser single-article download for reading; OA fallback by DOI/title via publisher/repository. Verify 機関 holds TDM Studio licence before designing around it.",
+   "platform": "ProQuest (Clarivate) / ProQuest TDM Studio",
+   "route": "tdm_api",
+   "search_url_template": null,
+   "source_urls": [
+    "https://discover.clarivate.com/ProQuest_TDM_Studio?campaignname=CS_TDM_Studio_Analytics_Assistant_LeadGen_AG_IS_Global_2026&campaignid=701QO0000192Fi1YAE",
+    "https://dev-about.proquest.com/globalassets/proquest/files/toolkits/24276_tdmstudio_vizquickstart_1122_web.pdf"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Institutional access through library (IP/EZproxy/Shibboleth/OpenAthens - verify 機関 configuration); Digital Scholar Lab requires institutional sign-in/account to save content sets.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [],
+   "domains": [
+    "gale.com",
+    "go.gale.com"
+   ],
+   "id": "gale",
+   "name": "Gale",
+   "notes": "Aggregator/primary-source collections. No official public API found. Official TDM route is in-platform Gale Digital Scholar Lab: build content sets (limit 10,000 documents/set) from institution's Gale Primary Sources OCR, clean/analyse with built-in NLP tools, export analysis outputs/visualisations - not a bulk full-text download API. Some collections excluded for rights/manuscript reasons; custom XML data delivery may be arranged via library/vendor for purchased collections, possibly fee-based. imozuru: manual/browser only for individual items; treat Lab as human-operated TDM, not scriptable retrieval. OA fallback rarely applicable (primary sources); check title/DOI elsewhere.",
+   "platform": "Gale (Cengage) / Gale Digital Scholar Lab",
+   "route": "manual_only",
+   "search_url_template": null,
+   "source_urls": [
+    "https://www.gale.com/primary-sources/digital-scholar-lab/",
+    "https://go.gale.com/ps/helpCenter?userGroupName=webdemo&nspage=true&prodId=DSLAB&docId=UCHJJN776013164&title=FAQ&sid=bookmark-DSLAB&asid=99347d7b"
+   ]
+  },
+  {
+   "api_env": "CLARIVATE_WOS_API_KEY",
+   "auth": "API key only (no IP auth for REST APIs): register application on Clarivate Developer Portal, subscribe to Starter (free/institutional plans) or Expanded (paid licence tied to WoS subscription). Reading UI: institutional IP/EZproxy/Shibboleth via 機関 (verify).",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [],
+   "domains": [
+    "webofscience.com",
+    "developer.clarivate.com",
+    "api.clarivate.com",
+    "support.clarivate.com"
+   ],
+   "id": "web_of_science",
+   "name": "Web of Science (Clarivate)",
+   "notes": "Citation database, metadata only: Starter = basic bibliographic metadata + times-cited + links; Expanded = full item-level metadata, affiliations, funding, cited/citing refs (JSON/XML, quotas per plan). No article full text/PDF via API; use DOI/outbound publisher link then publisher/OA route. SOAP APIs sunset 2023-11-01, use REST. imozuru: good for discovery/citation expansion, then resolve DOI to OA or publisher manual/browser route.",
+   "platform": "Web of Science / Clarivate Developer Portal",
+   "route": "metadata_api",
+   "search_url_template": null,
+   "source_urls": [
+    "https://developer.clarivate.com/apis/wos-starter",
+    "https://developer.clarivate.com/apis",
+    "https://support.clarivate.com/ScientificandAcademicResearch/s/article/Web-of-Science-Starter-API?language=en_US",
+    "https://support.clarivate.com/ScientificandAcademicResearch/s/article/Web-of-Science-SOAP-API-Sunset-Frequently-asked-questions-FAQs?language=en_US"
+   ]
+  },
+  {
+   "api_env": "ELSEVIER_API_KEY",
+   "auth": "API key from Elsevier Developer Portal (X-ELS-APIKey); new keys have no data access by default - entitlement verified against subscribing institution/approved integration, quotas per API. Reading UI: institutional IP/EZproxy/Shibboleth via 機関 (verify).",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [],
+   "domains": [
+    "scopus.com",
+    "dev.elsevier.com",
+    "api.elsevier.com"
+   ],
+   "id": "scopus",
+   "name": "Scopus (Elsevier)",
+   "notes": "Citation/abstract database, metadata only via Scopus APIs (Search, Abstract Retrieval, Citation Count, Author/Affiliation; permitted fields restricted by use-case policy, non-commercial academic, discipline-limited, no mining entire dataset). IMPORTANT for 機関/Japan: subscribing-institution users outside EU-Schengen/UK are NOT automatically granted Scopus TDM rights - contact Elsevier Data Support/account contact. Full text is ScienceDirect, a separate entitlement/API (Article Retrieval by DOI/PII/EID), not Scopus itself. imozuru: discovery/abstracts/citations via API if key+entitlement granted; full text via DOI to OA/publisher manual route.",
+   "platform": "Scopus / Elsevier Developer Portal",
+   "route": "metadata_api",
+   "search_url_template": null,
+   "source_urls": [
+    "https://dev.elsevier.com/academic_research_scopus.html",
+    "https://dev.elsevier.com/api_key_settings.html",
+    "https://dev.elsevier.com/policy.html",
+    "http://dev.elsevier.com/about.html"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Institutional IP, OpenAthens/Shibboleth (GakuNin if 機関 federation configured - verify), EZproxy via library link; personal BMJ account optional. No public full-text/TDM API found.",
+   "automation_allowed": "conditional",
+   "doi_prefixes": [
+    "10.1136"
+   ],
+   "domains": [
+    "bmj.com",
+    "bmjopen.bmj.com"
+   ],
+   "id": "bmj",
+   "name": "BMJ",
+   "notes": "Subscription content: systematic downloading by robots/automatic processes prohibited without explicit publisher approval; individual view/download/print for research/private study only. Automation allowed only for genuinely OA articles under their CC licence, preferably via PubMed Central (BMJ research articles transferred to PMC; BMJ Open etc. CC BY-NC) respecting licence and PMC terms. DOI landing doi.org/10.1136/... -> journal site (e.g. bmj.com/content/...). imozuru: check OA/PMC first (Unpaywall/Europe PMC), else human browser SSO single-article download; do not script subscription site.",
+   "platform": "BMJ Group journals (HighWire-style journal sites, *.bmj.com)",
+   "route": "browser_sso",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "http://hwmaint.bmjimm.bmj.com/misc/terms.dtl",
+    "https://bestpractice.bmj.com/info/access-through-your-institution",
+    "https://pmc.ncbi.nlm.nih.gov/articles/PMC1764112/"
+   ]
+  },
+  {
+   "api_env": null,
+   "auth": "Institutional site licence: IP range, Shibboleth/SAML/OpenAthens, EZproxy via library, or personal NEJM account paired while on institutional IP for remote access. No public API/TDM programme found; NEJM Connector (AI assistant integration, Wiley CONNECT sign-on) still requires subscription for full text and is not a download API.",
+   "automation_allowed": false,
+   "doi_prefixes": [
+    "10.1056"
+   ],
+   "domains": [
+    "nejm.org",
+    "nejmgroup.org",
+    "ai.nejm.org",
+    "catalyst.nejm.org",
+    "evidence.nejm.org"
+   ],
+   "id": "nejm",
+   "name": "NEJM",
+   "notes": "Terms of Use (updated Jan 2026) reserve all rights including text/data mining and AI training; prohibit scraping, systematic retrieval, and AI/ML processing/training without express permission. Manual/browser single-article reading/download under 機関 licence only. DOI landing doi.org/10.1056/NEJM... -> nejm.org/doi/full/... Some articles free/OA and author manuscripts may be in PMC/repository - check licence per article via Unpaywall/PMC and use that copy under its terms; do not automate nejm.org. Permissions/licensing for TDM/AI via NEJM Group.",
+   "platform": "NEJM Group (Massachusetts Medical Society)",
+   "route": "manual_only",
+   "search_url_template": "https://doi.org/{doi}",
+   "source_urls": [
+    "https://www.nejmgroup.org/legal/terms-of-use.htm",
+    "https://www.nejm.org/about-nejm/frequently-asked-questions",
+    "https://catalyst.nejm.org/about/frequently-asked-questions",
+    "https://ai.nejm.org/about/permissions?cookieSet=1"
+   ]
+  },
+  {
+   "id": "nikkei-telecom",
+   "name": "日経テレコン (Nikkei Telecom 21)",
+   "domains": [
+    "t21.nikkei.co.jp",
+    "t21ipau.nikkei.co.jp",
+    "telecom.nikkei.co.jp"
+   ],
+   "doi_prefixes": [],
+   "platform": "Nikkei Telecom 21 (日本経済新聞社)",
+   "route": "manual_only",
+   "api_env": null,
+   "search_url_template": null,
+   "auth": "Institutional contract; 機関 simultaneous users: 30 (機関 Research NAVI). On-campus IP / off-campus via 機関 remote access or ID/PW depending on contract; no public API key.",
+   "automation_allowed": false,
+   "notes": "No official public/TDM API found. Terms prohibit downloading/storing provided information except saving printed material, redistribution, and derivative products; university guides state systematic/mass download (manual or automated) and electronic saving/emailing are prohibited, print-out only. Full text: Nikkei papers, headlines/abstracts from 1975, full text from Oct 1981 (title-dependent). OA/free fallback: none for archive; only freely published Nikkei web articles outside this DB. imozuru: emit manual task (search in browser, print/cite headline/date), do not scrape or store full text.",
+   "source_urls": [
+    "https://telecom.nikkei.co.jp/credit/terms/",
+    "https://t21.nikkei.co.jp/public/ogh/help_KIYAKU.html"
+   ]
+  },
+  {
+   "id": "asahi-xsearch",
+   "name": "朝日新聞クロスサーチ / 聞蔵 (Asahi Shimbun Cross Search)",
+   "domains": [
+    "xsearch.asahi.com",
+    "www.asahi.com"
+   ],
+   "doi_prefixes": [],
+   "platform": "Asahi Shimbun Cross Search for Library (successor to 聞蔵IIビジュアル)",
+   "route": "manual_only",
+   "api_env": null,
+   "search_url_template": null,
+   "auth": "Institutional contract (For Library); 機関 simultaneous users: 14. Campus IP/VPN/GakuNin or institutional ID/PW depending on institution; must log out to free seat.",
+   "automation_allowed": false,
+   "notes": "No official public/TDM API found. Library terms (rev. 2025-01-20): personal/research/education use only; print limits per session (headlines up to 1000, body text/image up to 50 per content, max 2 print sessions/day); electronic reproduction/public transmission, email/SNS sending, and use for generative-AI/LLM learning, development, analysis or processing are prohibited. Coverage 1879-present, full-text search from 1985, plus AERA/週刊朝日/知恵蔵 etc. OA fallback: none for archive. imozuru: manual browser search + print/citation only; never feed retrieved text to LLM analysis under these terms.",
+   "source_urls": [
+    "https://www.asahi.com/information/db/kiyaku_2forl.html",
+    "https://xsearch.asahi.com/exp/jpn/business/rule.html"
+   ]
+  },
+  {
+   "id": "yomidas",
+   "name": "ヨミダス (Yomidas, 読売新聞)",
+   "domains": [
+    "database.yomiuri.co.jp",
+    "yomidas.yomiuri.co.jp"
+   ],
+   "doi_prefixes": [],
+   "platform": "Yomidas (読売新聞社, formerly ヨミダス歴史館, renewed 2024)",
+   "route": "manual_only",
+   "api_env": null,
+   "search_url_template": null,
+   "auth": "Institutional contract only (education/public library/corporate); contract forms include terminal-specific, ID-auth, IP/unlimited for education. 機関 simultaneous users: 5. Off-campus via VPN/institutional remote access where contract allows; must log out.",
+   "automation_allowed": false,
+   "notes": "No official public/TDM API found. Terms Art.11: library users may print per session headlines up to 1000, article data up to 50, person data up to 50, max 2 sessions/day; further copying of printouts prohibited; university guides state electronic copying/saving not possible, print only. Coverage 1874-present (previous day), The Japan News, 現代人名録. OA fallback: none for archive. imozuru: manual browser search + print/citation only.",
+   "source_urls": [
+    "https://database.yomiuri.co.jp/about/rekishikan/tos/"
+   ]
+  },
+  {
+   "id": "maisaku",
+   "name": "毎索 / マイサク (Maisaku, 毎日新聞)",
+   "domains": [
+    "mainichi.jp",
+    "mpi-2.mainichi.jp"
+   ],
+   "doi_prefixes": [],
+   "platform": "Maisaku (毎日新聞社; renamed マイサク Apr 2026 per university/provider notices)",
+   "route": "manual_only",
+   "api_env": null,
+   "search_url_template": null,
+   "auth": "Institutional contract priced by simultaneous accesses (1-5+); 機関 simultaneous users: 3. Three auth methods per provider: IP-address, device-specific, access-control; remote access for school/university libraries may cost extra.",
+   "automation_allowed": false,
+   "notes": "No official public/TDM API found. Provider FAQ: printing on paper permitted within terms, electronic copying prohibited; use as AI/machine-learning training data prohibited. Coverage 1872-present, full text from 1987, page images 1872-1999 (PDF), 週刊エコノミスト, ヨロンサーチ, The Mainichi. OA fallback: none for archive. imozuru: manual browser search + print/citation only; do not download/store article text.",
+   "source_urls": [
+    "https://mpi-2.mainichi.jp/contents/edu/maisaku/rule.html",
+    "https://mainichi.jp/maisaku_en/"
+   ]
+  },
+  {
+   "id": "cinii-research",
+   "name": "CiNii Research",
+   "domains": [
+    "cir.nii.ac.jp",
+    "ci.nii.ac.jp",
+    "support.nii.ac.jp"
+   ],
+   "doi_prefixes": [],
+   "platform": "CiNii Research (NII 国立情報学研究所)",
+   "route": "metadata_api",
+   "api_env": "IMOZURU_CINII_APPID",
+   "search_url_template": "https://cir.nii.ac.jp/opensearch/v2/all?q={query}",
+   "auth": "Free public search; Web API (OpenSearch/RDF/JSON/OpenURL) requires free application ID (appid) via CiNii Web API Developer Registration, agreeing to NII usage regulations; commercial use requires prior contact. No 機関 login needed for metadata; 機関 affiliation may be shown for link resolution.",
+   "automation_allowed": "conditional",
+   "notes": "Official API is metadata/discovery only, not a full-text TDM API: OpenSearch v1/v2 at cir.nii.ac.jp/opensearch/(type)?... and v2 path, appid mandatory per spec; do not embed appid in user-facing links. Records link out to publisher/J-STAGE/institutional repository full text (OA where available) or 機関 holdings via KOSMOS/link resolver. Article pattern: https://cir.nii.ac.jp/crid/<CRID>. imozuru: automate metadata search with appid, then retrieve full text only via the linked OA/publisher route under that route's terms.",
+   "source_urls": [
+    "https://support.nii.ac.jp/ja/cir/r_opensearch",
+    "https://support.nii.ac.jp/en/cinii/api/developer",
+    "https://support.nii.ac.jp/en/cinii/api/api_outline",
+    "https://api.ci.nii.ac.jp/en/"
+   ]
+  },
+  {
+   "id": "jstage",
+   "name": "J-STAGE",
+   "domains": [
+    "www.jstage.jst.go.jp",
+    "api.jstage.jst.go.jp"
+   ],
+   "doi_prefixes": [],
+   "platform": "J-STAGE (JST 科学技術振興機構)",
+   "route": "metadata_api",
+   "api_env": null,
+   "search_url_template": "https://api.jstage.jst.go.jp/searchapi/do?service=3&material={query}",
+   "auth": "Free public browsing, no login/API key for WebAPI; commercial WebAPI use requires application to JST. Some articles may be access-controlled by publisher, but most are OA.",
+   "automation_allowed": "conditional",
+   "notes": "Official WebAPI returns XML metadata only (journals/issues/articles incl. DOI, bibliographic data) via https://api.jstage.jst.go.jp/searchapi/do?service=...; must credit JST and link to J-STAGE; API terms prohibit mass mechanical download and caching API data in machine-readable form >24h. Browsing terms prohibit bulk download (mechanical or manual) beyond what is needed to browse an article. Full text: free per-article PDF/HTML on article page, link via DOI (doi.org) or OpenURL, not direct article URL per link policy; DOI prefixes vary by journal/society (no single prefix). imozuru: automate metadata API + fetch individual OA PDFs at human scale for specific cited articles; no corpus harvesting.",
+   "source_urls": [
+    "https://www.jstage.jst.go.jp/static/pages/JstageServices/TAB3/-char/ja",
+    "https://www.jstage.jst.go.jp/static/pages/WebAPI/-char/ja"
+   ]
+  },
+  {
+   "id": "medical-online",
+   "name": "メディカルオンライン (Medical Online)",
+   "domains": [
+    "www.medicalonline.jp",
+    "mol.medicalonline.jp"
+   ],
+   "doi_prefixes": [],
+   "platform": "Medical Online (株式会社メテオ / Meteo)",
+   "route": "manual_only",
+   "api_env": null,
+   "search_url_template": null,
+   "auth": "Institutional IP authentication on campus; off-campus via GakuNin (学認) SSO or EZproxy depending on institution (both documented). 機関 lists it in Database NAVI/Research NAVI with links from 医中誌Web. Concurrent users often unlimited (institution-dependent).",
+   "automation_allowed": false,
+   "notes": "No official public/TDM API found. Corporate terms Art.9 prohibit robotic/mechanical mass downloading and mass downloading targeted at a specific journal; 機関 warns downloading a whole issue or many articles from one journal in a short time is a contract violation that can suspend all 機関 access; Waseda guide notes 120-150 downloads/hour from one browser may trigger up to 1h suspension. Full text PDF per article (some titles embargoed, FAX service instead). OA fallback: same article often on J-STAGE/CiNii/repository - prefer those. imozuru: manual, one-by-one browser PDF download for specific articles only; no scripted fetching.",
+   "source_urls": [
+    "https://www.medicalonline.jp/useradmin/download_doc.pdf",
+    "https://www.medicalonline.jp/other/guide"
+   ]
+  },
+  {
+   "id": "ichushi-web",
+   "name": "医中誌Web (Ichushi-Web)",
+   "domains": [
+    "search.jamas.or.jp",
+    "login.jamas.or.jp",
+    "www.jamas.or.jp"
+   ],
+   "doi_prefixes": [],
+   "platform": "Ichushi-Web (NPO医学中央雑誌刊行会 / Japan Medical Abstracts Society)",
+   "route": "browser_sso",
+   "api_env": null,
+   "search_url_template": null,
+   "auth": "Institutional contract; on-campus IP, off-campus via GakuNin (学認/Shibboleth) SSO where contracted (documented at multiple universities). Simultaneous users institution-dependent (unlimited to ~5-9). 機関 lists it (1903-, updated twice monthly).",
+   "automation_allowed": false,
+   "notes": "Bibliographic/abstract database only - provider states it does NOT host article full text; search results link out to e-journal sites (e.g. Medical Online, J-STAGE) and a paid document-copy (DDS) service exists. No official public/TDM API found. General university e-resource rules prohibit programmatic/automated downloading. imozuru: manual browser search for discovery/abstracts, then obtain full text via linked OA/J-STAGE/Medical Online (manual) or ILL/DDS; do not scrape search results.",
+   "source_urls": [
+    "https://www.jamas.or.jp/service/ichu/",
+    "https://login.jamas.or.jp/enter.html"
+   ]
+  }
+ ]
+}

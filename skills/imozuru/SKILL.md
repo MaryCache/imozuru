@@ -34,6 +34,8 @@ imozuru は知らない分野を言葉を知らないところから原文まで
 
 Gear 1 の間は `frontier.json` を作らず、昇格を判定する時点で `scripts/frontier.py` を呼ぶ。
 
+Windowsでは `python3`→`python` と読み替える。出力はUTF-8固定。
+
 ```bash
 python3 "<このスキルのフォルダ>/scripts/frontier.py" init <topic_dir> --question "<問い>" --gear 1 --issues-json '[{"id":"I1","question":"<論点>"}]'
 python3 "<このスキルのフォルダ>/scripts/frontier.py" issue <topic_dir> --id I1 --needs-freshness
@@ -70,7 +72,7 @@ python3 "<このスキルのフォルダ>/scripts/frontier.py" escalate <topic_d
 - `scripts/ingest.py <sources_dir> (--file <path> [--name <名>] [--url <URL>] [--origin <URL|不明>] [--published <日付|不明>] | --inbox <dir>) [--short-ok]`: 保存資料の検証付き取り込み。
 - `scripts/report.py <topic_dir> [--check]`・`scripts/digest.py <topic_dir> [--check]`: 引用照合と HTML 生成。`digest.py add` で検索結果を `queries.jsonl` へ追加。
 - `scripts/dashboard.py [research_dir] [--bundle <dir>]`・`scripts/watch.py add|list|check`・`scripts/chain.py find|refs|cites|author [--log <topic_dir> --round N]`。
-- `scripts/scholar.py search`・`scripts/biblio.py export|prisma|queue`: 学術DB横断検索・BibTeX/RIS・PRISMA-S記録・未取得キュー生成（本人契約TDM/ブラウザ連携 `scripts/access.py` を含め詳細は `references/tools.md`）。
+- `scripts/scholar.py search|catalog|search-url`・`scripts/biblio.py export|prisma|queue|route`: 学術DB横断検索・大学図書館DBカタログ・取得ルート計画・BibTeX/RIS・PRISMA-S記録・未取得キュー生成（詳細は `references/tools.md`）。
 
 Gear 2・3 の各スクリプト（`corpus.py`・`jobs.py`・`frontier.py`・`ledger.py`・`article.py`・`experiment.py`・`audit.py`・`view.py`・`adapter.py`・`premises_watch.py`）は昇格時に読む `gear2.md`・`gear3.md` に記載。
 
