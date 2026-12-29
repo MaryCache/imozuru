@@ -10,6 +10,16 @@ imozuruのバージョンごとの変更を記録します。
 
 ## [未公開]
 
+## [3.2.1] - 2026-12-29
+
+### 修正
+
+- `skills/imozuru/scripts/paper_check.py` の `--composition-cols ratio:...` において、整数表記の `0` や `1` が混在した際に許容誤差が 100% 超へ膨張して構成比超過を素通りする不具合を修正しました。比率スケールでは小数表記セルの最小桁（全セル整数の場合は許容誤差 0）を用いるようにしています。
+- `skills/imozuru/scripts/paper_check.py` で DOI 未解決時に `--audit-feed` を指定した場合、照合を行っていないにもかかわらず `checked_items` と表示行へ「既存監査台帳照合」と記録される不具合を修正し、警告を出して未照合として扱うようにしました。
+- `skills/imozuru/scripts/paper_check.py` の `_decode_xml_bytes` で UTF-32 LE の BOM 判定が UTF-16 LE の後ろにあり到達不能だった順序を修正しました。
+- `skills/imozuru/scripts/fetch.py` の `normalize_doi` が末尾の均衡閉じ括弧 `)` を削って有効な DOI を破損させる不具合を修正し、あわせて ASCII 数字 `[0-9]` 制約と制御文字の拒否を追加しました。
+- `skills/imozuru/scripts/fetch.py` の `_TextExtractor` で `<header>` などに未閉じの `<a href>` がある場合に後続 `<main>` 本文が破棄される不具合を修正し、`<main>` 開始・新規 `<a>`・終了時に未閉じリンクをフラッシュするようにしました。
+
 ## [3.2.0] - 2026-12-29
 
 ### 修正
@@ -268,7 +278,8 @@ AIの判断能力は形式知・ノウハウを収集することで強化され
 - 検索結果から来るURL・本文・フィードを、他人が細工したものとして扱う。
 - 文字の層が無いPDFのOCRで、言語データから言語を選び、意味をなさない読み取りを失敗として扱う（#11）。
 
-[未公開]: https://github.com/MaryCache/imozuru/compare/v3.2.0...dev
+[未公開]: https://github.com/MaryCache/imozuru/compare/v3.2.1...dev
+[3.2.1]: https://github.com/MaryCache/imozuru/compare/v3.2.0...v3.2.1
 [3.2.0]: https://github.com/MaryCache/imozuru/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/MaryCache/imozuru/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/MaryCache/imozuru/compare/v2.3.3...v3.0.0
