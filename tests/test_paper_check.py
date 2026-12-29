@@ -2118,6 +2118,67 @@ class AuditRound4RegressionTests(TopicFixtureTestCase):
         self.assertEqual(looked_nd["key"], "name:alias_nodoi")
         self.assertEqual(looked_nd["status"], "anomaly_detected")
 
+    def test_imz01_utf32le_bom_decoded_and_dtd_rejected(self) -> None:
+        xml_plain = b'<?xml version="1.0"?><root><v>1</v></root>'
+        xml_utf32le = b"\xff\xfe\x00\x00" + xml_plain.decode("utf-8").encode("utf-32-le")
+        decoded = paper_check._decode_xml_bytes(xml_utf32le, "sheet1.xml")
+        self.assertIn("<v>1</v>", decoded)
+        self.assertNotIn("\x00", decoded)
+
+        xml_dtd = b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x "y">]><root/>'
+        dtd_utf32le = b"\xff\xfe\x00\x00" + xml_dtd.decode("utf-8").encode("utf-32-le")
+        with self.assertRaises(paper_check.CheckUsageError):
+            paper_check._decode_xml_bytes(dtd_utf32le, "evil.xml")
+
+    def test_imz02_ratio_composition_with_integer_zero_detects_overflow(self) -> None:
+        csv_path = self.topic / "ratio_zero.csv"
+        csv_path.write_text("a,b,c\n0,0.85,0.85\n", encoding="utf-8")
+        code, out, _ = self.run_cli(
+            "check", str(self.topic), "--name", "ratio_zero_case",
+            "--data-file", str(csv_path), "--composition-cols", "ratio:a,b,c",
+            "--mekiki", "off", "--now", NOW,
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "anomaly_detected")
+        self.assertTrue(any(a["check"] == "arithmetic_consistency" for a in payload["anomalies"]))
+
+        csv_int = self.topic / "ratio_int_only.csv"
+        csv_int.write_text("a,b,c\n1,1,0\n", encoding="utf-8")
+        code2, out2, _ = self.run_cli(
+            "check", str(self.topic), "--name", "ratio_int_only_case",
+            "--data-file", str(csv_int), "--composition-cols", "ratio:a,b,c",
+            "--mekiki", "off", "--now", NOW,
+        )
+        self.assertEqual(code2, 0)
+        self.assertEqual(json.loads(out2)["status"], "anomaly_detected")
+
+    def test_imz04_audit_feed_without_doi_not_marked_checked(self) -> None:
+        feed = self.topic / "feed.json"
+        feed.write_text(json.dumps([{"doi": "10.1234/retracted", "retracted": True}]), encoding="utf-8")
+        csv_ok = self.topic / "ok.csv"
+        csv_ok.write_text(
+            "x,y\n"
+            "1.1234,2.5678\n"
+            "1.2345,2.6789\n"
+            "1.3456,2.7891\n"
+            "1.4567,2.8912\n"
+            "1.5678,2.9123\n"
+            "1.6789,3.0234\n"
+            "1.7891,3.1345\n"
+            "1.8912,3.2456\n",
+            encoding="utf-8",
+        )
+        code, out, _ = self.run_cli(
+            "check", str(self.topic), "--name", "no_doi_feed_case",
+            "--data-file", str(csv_ok), "--audit-feed", str(feed),
+            "--mekiki", "off", "--now", NOW,
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertNotIn("audit_feed", payload["checked_items"])
+        self.assertTrue(any("--audit-feed" in w for w in payload["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

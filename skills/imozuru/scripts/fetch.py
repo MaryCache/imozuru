@@ -1135,18 +1135,27 @@ class _TextExtractor(HTMLParser):
         if self.focus:
             self.focus_parts.append(piece)
 
+    def _flush_link(self) -> None:
+        if self.href is not None:
+            text = " ".join("".join(self.link_text).split())
+            self._emit(md_link(text, self.href) if text else "")
+            self.href = None
+            self.link_text = []
+
     def handle_starttag(self, tag, attrs):
         if tag in self.SKIP:
             self.skip += 1
         elif self.skip:
             return
         elif tag in self.FOCUS:
+            self._flush_link()
             self.focus += 1
         elif tag in self.HEADING:
             self._emit("\n\n" + self.HEADING[tag])
         elif tag in self.BLOCK:
             self._emit("\n")
         elif tag == "a":
+            self._flush_link()
             href = (dict(attrs).get("href") or "").strip()
             if href and not href.startswith("#"):
                 try:
@@ -1161,13 +1170,12 @@ class _TextExtractor(HTMLParser):
         elif self.skip:
             return
         elif tag in self.FOCUS:
+            self._flush_link()
             self.focus = max(0, self.focus - 1)
         elif tag in self.HEADING or tag in self.BLOCK:
             self._emit("\n")
         elif tag == "a" and self.href is not None:
-            text = " ".join("".join(self.link_text).split())
-            self._emit(md_link(text, self.href) if text else "")
-            self.href = None
+            self._flush_link()
 
     def handle_data(self, data):
         if self.skip:
@@ -1178,6 +1186,7 @@ class _TextExtractor(HTMLParser):
             self._emit(data)
 
     def text(self) -> str:
+        self._flush_link()
         focused = "".join(self.focus_parts)
         # 中身の薄い <main>（ページの殻だけ）を掴んだときは全体に戻す
         raw = focused if len(focused.strip()) >= MIN_HTML_CHARS else "".join(self.parts)
@@ -1793,10 +1802,10 @@ def check_published(value: object) -> str:
     return v
 
 
-_DOI_CORE = re.compile(r"10\.\d{4,9}/[^\s?#\"'<>]+")
+_DOI_CORE = re.compile(r"10\.[0-9]{4,9}/[^\s?#\"'<>\x00-\x1f\x7f]+")
 _DOI_HOSTS = frozenset({"doi.org", "dx.doi.org"})
-_DOI_PATH = re.compile(r"/doi/(?:(?:abs|full|pdf|epdf|pdfdirect|book|figure)/)?(10\.\d{4,9}/[^\s?#]+)", re.I)
-_SPRINGER_DOI_PATH = re.compile(r"/(?:article|chapter|content/pdf)/(10\.\d{4,9}/[^\s?#]+)", re.I)
+_DOI_PATH = re.compile(r"/doi/(?:(?:abs|full|pdf|epdf|pdfdirect|book|figure)/)?(10\.[0-9]{4,9}/[^\s?#]+)", re.I)
+_SPRINGER_DOI_PATH = re.compile(r"/(?:article|chapter|content/pdf)/(10\.[0-9]{4,9}/[^\s?#]+)", re.I)
 
 
 def normalize_doi(raw: str) -> str:
@@ -1806,7 +1815,9 @@ def normalize_doi(raw: str) -> str:
     s = urllib.parse.unquote(raw.strip())
     s = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", s, flags=re.I)
     s = re.sub(r"^doi:\s*", "", s, flags=re.I)
-    s = s.strip().rstrip(".,;)/")
+    s = s.strip().rstrip(".,;/")
+    while s.endswith(")") and s.count(")") > s.count("("):
+        s = s[:-1].rstrip(".,;/")
     if not _DOI_CORE.fullmatch(s):
         return ""
     return s.lower()

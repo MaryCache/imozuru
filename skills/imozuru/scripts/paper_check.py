@@ -887,10 +887,11 @@ class SheetTable:
 
 def _decode_xml_bytes(data: bytes, label: str) -> str:
     """BOM や XML encoding 宣言を見てデコードし、DTD/ENTITY 宣言を解析前に拒否する。"""
-    if data.startswith(b"\xff\xfe") or data.startswith(b"\xfe\xff"):
-        text = data.decode("utf-16")
-    elif data.startswith(b"\xff\xfe\x00\x00") or data.startswith(b"\x00\x00\xfe\xff"):
+    # UTF-32 LE の BOM（FF FE 00 00）は UTF-16 LE（FF FE）を接頭辞に持つため先に判定する。
+    if data.startswith(b"\xff\xfe\x00\x00") or data.startswith(b"\x00\x00\xfe\xff"):
         text = data.decode("utf-32")
+    elif data.startswith(b"\xff\xfe") or data.startswith(b"\xfe\xff"):
+        text = data.decode("utf-16")
     elif data.startswith(b"\xef\xbb\xbf"):
         text = data[3:].decode("utf-8")
     else:
@@ -2203,8 +2204,17 @@ def _check_arithmetic_tables(
                                 "detail": "構成比に負の値が含まれるため根拠として使用不可",
                             })
                             continue
-                        d_min = min((min(c.decimals, MAX_DECIMAL_PLACES) for c in cells), default=0)
-                        tol = Decimal("0.6") * Decimal(len(cols)) * (Decimal(10) ** (-d_min))
+                        if is_ratio_scale:
+                            # 比率（0..1）では 0 や 1 が整数表記になり得るため、小数表記セルの最小桁を使う。
+                            frac_decs = [min(c.decimals, MAX_DECIMAL_PLACES) for c in cells if c.decimals > 0]
+                            if frac_decs:
+                                d_min = min(frac_decs)
+                                tol = Decimal("0.6") * Decimal(len(cols)) * (Decimal(10) ** (-d_min))
+                            else:
+                                tol = Decimal("0")
+                        else:
+                            d_min = min((min(c.decimals, MAX_DECIMAL_PLACES) for c in cells), default=0)
+                            tol = Decimal("0.6") * Decimal(len(cols)) * (Decimal(10) ** (-d_min))
                         if row_sum > upper_base + tol:
                             anomalies.append({
                                 "check": "arithmetic_consistency",
@@ -2966,7 +2976,10 @@ def run_check(args: argparse.Namespace) -> tuple[dict, int]:
         anomalies.extend(feed_anom)
         if feed_ret:
             retraction_state = feed_ret
-        add_item("audit_feed")
+        if norm_doi:
+            add_item("audit_feed")
+        else:
+            warnings.append("DOI 未解決のため --audit-feed の照合を省略した")
 
     if args.check_remote and norm_doi:
         rem_anom, rem_state, rem_warn = _check_remote_retraction(norm_doi)

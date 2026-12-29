@@ -624,5 +624,23 @@ class NonAsciiUrlTests(unittest.TestCase):
                 self.assertEqual(self.requested(url), url)
 
 
+class TestV32AuditFixes(unittest.TestCase):
+    def test_imz05_normalize_doi_preserves_balanced_parens_and_rejects_bad_chars(self) -> None:
+        self.assertEqual(fetch.normalize_doi("10.1002/abc(2020)"), "10.1002/abc(2020)")
+        self.assertEqual(fetch.normalize_doi("10.1002/abc(2020))."), "10.1002/abc(2020)")
+        self.assertEqual(fetch.normalize_doi("10.1234/abc%00def"), "")
+        self.assertEqual(fetch.normalize_doi("10.1234/abc%1b[31mred"), "")
+        self.assertEqual(fetch.normalize_doi("10.１２３４/test"), "")
+
+    def test_imz06_text_extractor_flushes_unclosed_anchor_before_main(self) -> None:
+        body_para = "This is a real article paragraph with enough content. " * 25
+        html = f'<html><body><header><a href="/home">Logo</header><main><p>{body_para}</p></main></body></html>'
+        ext = fetch._TextExtractor("https://example.test/post")
+        ext.feed(html)
+        extracted = ext.text()
+        self.assertIn("This is a real article paragraph", extracted)
+        self.assertGreater(len(extracted.strip()), 500)
+
+
 if __name__ == "__main__":
     unittest.main()
